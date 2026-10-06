@@ -140,14 +140,18 @@ bool BMI088::init()
 
     // self test pass and init
     if (selfTestAccel()) {
-        initAccel();
+        if (!initAccel()) {
+            return false;
+        }
     } else {
         handleError(BMI088_SELF_TEST_ACCEL_ERROR);
         return false;
     }
 
     if (selfTestGyro()) {
-        initGyro();
+        if (!initGyro()) {
+            return false;
+        }
     } else {
         handleError(BMI088_SELF_TEST_GYRO_ERROR);
         return false;

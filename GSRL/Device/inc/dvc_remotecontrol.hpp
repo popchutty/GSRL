@@ -279,12 +279,25 @@ public:
 class ET08ARemoteControl : public RemoteControl
 {
 public:
+    // W.BUS帧常量（数据格式与SBUS一致）
+    static constexpr uint16_t FRAME_SIZE = 25;
+    static constexpr uint8_t START_BYTE  = 0x0F;
+    static constexpr uint8_t STOP_BYTE   = 0x00;
+
+    // flags字节位掩码
+    static constexpr uint8_t FLAG_DIGITAL_CH17 = 0x80;
+    static constexpr uint8_t FLAG_DIGITAL_CH16 = 0x40;
+    static constexpr uint8_t FLAG_FRAME_LOST   = 0x20;
+    static constexpr uint8_t FLAG_FAILSAFE     = 0x10;
+
     // ET08A遥控器原始数据结构体
     struct ET08ARawPacket {
         uint8_t startByte;
         uint8_t data[22];
+        uint8_t flag;
         uint8_t stopByte;
     } __attribute__((packed));
+    static_assert(sizeof(ET08ARawPacket) == FRAME_SIZE, "ET08A W.BUS packet must be 25 bytes");
 
     // ET08A通道索引枚举
     enum class ET08AChannelIndex : uint8_t {
@@ -339,7 +352,8 @@ private:
         uint16_t trimmerT4;
     };
 
-    ET08ARawPacket *m_originalRxDataPointer;
+    ET08ARawPacket m_rxData;               // 有效帧缓存，避免DMA缓冲区被下一次接收覆盖
+    const ET08ARawPacket *m_originalRxDataPointer;
     ET08AProtocolData m_protocolData; // 解码后的协议数据缓存
     Config m_config;                  // 通道配置结构体
 
@@ -366,6 +380,7 @@ public:
     ET08ARemoteControl(fp32 stickDeadZone = 0.0f);
 
     void receiveRxDataFromISR(const uint8_t *data) override;
+    bool receiveRxDataFromISR(const uint8_t *data, uint16_t length);
     void decodeRxData() override;
     void updateEvent() override;
     void parseET08AProtocol(const uint8_t *buffer, ET08AProtocolData &out) const;
@@ -378,6 +393,22 @@ public:
     const Config &getConfig() const
     {
         return m_config;
+    }
+    bool getDigitalChannel17() const
+    {
+        return m_originalRxDataPointer != nullptr && (m_originalRxDataPointer->flag & FLAG_DIGITAL_CH17) != 0;
+    }
+    bool getDigitalChannel16() const
+    {
+        return m_originalRxDataPointer != nullptr && (m_originalRxDataPointer->flag & FLAG_DIGITAL_CH16) != 0;
+    }
+    bool isFrameLost() const
+    {
+        return m_originalRxDataPointer != nullptr && (m_originalRxDataPointer->flag & FLAG_FRAME_LOST) != 0;
+    }
+    bool isFailsafeActive() const
+    {
+        return m_originalRxDataPointer != nullptr && (m_originalRxDataPointer->flag & FLAG_FAILSAFE) != 0;
     }
     SwitchStatus2Pos getSwitchSA()
     {

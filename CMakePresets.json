@@ -6,22 +6,26 @@
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
-		    "toolchainFile": "${sourceDir}/CubeMX_BSP/cmake/gcc-arm-none-eabi.cmake",
-            "cacheVariables": {
-            }
+            "toolchainFile": "${sourceDir}/CubeMX_BSP/cmake/gcc-arm-none-eabi.cmake",
+            "cacheVariables": {}
         },
         {
             "name": "Debug",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug"
+                "CMAKE_BUILD_TYPE": "Debug",
+                "GSRL_ENABLE_MICROROS": "ON",
+                "GSRL_ENABLE_LUDLC": "OFF",
+                "GSRL_CAN_TEST_ROLE": "OFF",
+                "GSRL_LUDLC_TEST_ROLE": "OFF"
             }
         },
         {
             "name": "Release",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "GSRL_ENABLE_MICROROS": "ON"
             }
         }
     ],

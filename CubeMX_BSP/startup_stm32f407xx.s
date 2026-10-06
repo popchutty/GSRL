@@ -94,6 +94,42 @@ LoopFillZerobss:
   cmp r2, r4
   bcc FillZerobss
 
+/* CCM is CPU-only memory. Enable RCC_AHB1ENR.CCMDATARAMEN (bit 20)
+ * and read back the register before accessing it. */
+  ldr r0, =0x40023830
+  ldr r1, [r0]
+  orr r1, r1, #0x00100000
+  str r1, [r0]
+  ldr r1, [r0]
+  dsb
+
+/* Copy initialized CCM data from flash before static constructors. */
+  ldr r0, =_sccmram
+  ldr r1, =_eccmram
+  ldr r2, =_siccmram
+  b LoopCopyCCMDataInit
+
+CopyCCMDataInit:
+  ldr r3, [r2], #4
+  str r3, [r0], #4
+
+LoopCopyCCMDataInit:
+  cmp r0, r1
+  bcc CopyCCMDataInit
+
+/* Zero CCM BSS separately; it is outside the SRAM BSS range. */
+  ldr r2, =_sccmbss
+  ldr r4, =_eccmbss
+  movs r3, #0
+  b LoopFillZeroCCMbss
+
+FillZeroCCMbss:
+  str r3, [r2], #4
+
+LoopFillZeroCCMbss:
+  cmp r2, r4
+  bcc FillZeroCCMbss
+
 /* Call static constructors */
     bl __libc_init_array
 /* Call the application's entry point.*/

@@ -13,6 +13,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "dvc_remotecontrol.hpp"
 #include "alg_crc.hpp"
+#include <cstring>
 
 /* Typedef -------------------------------------------------------------------*/
 
@@ -242,6 +243,7 @@ void DR16RemoteControl::updateEvent()
  */
 ET08ARemoteControl::ET08ARemoteControl(Config config, fp32 stickDeadZone)
     : RemoteControl(stickDeadZone),
+      m_rxData{},
       m_originalRxDataPointer(nullptr),
       m_protocolData{},
       m_config(config),
@@ -280,15 +282,34 @@ ET08ARemoteControl::ET08ARemoteControl(fp32 stickDeadZone)
     : ET08ARemoteControl(Config{}, stickDeadZone) {}
 
 /**
- * @brief 从中断中获取ET08A遥控器接收数据地址，更新相关标志位
+ * @brief 从中断中接收ET08A遥控器数据
  * @param data ET08A遥控器接收数据指针
- * @note 本函数不解码遥控器数据
+ * @note 兼容旧接口；UART回调中应优先调用带length参数的重载
  */
 void ET08ARemoteControl::receiveRxDataFromISR(const uint8_t *data)
 {
-    m_originalRxDataPointer = (ET08ARawPacket *)data;
+    receiveRxDataFromISR(data, FRAME_SIZE);
+}
+
+/**
+ * @brief 从中断中接收并校验ET08A遥控器数据
+ * @param data ET08A遥控器接收数据指针
+ * @param length 接收数据长度
+ * @return true 完整且包头、包尾正确，数据已被接收；false 残帧或无效帧已被丢弃
+ * @note HAL_UART_RXEVENT_HT会产生残缺数据，必须使用本重载传入实际接收长度
+ */
+bool ET08ARemoteControl::receiveRxDataFromISR(const uint8_t *data, uint16_t length)
+{
+    if (data == nullptr || length != FRAME_SIZE || data[0] != START_BYTE || data[FRAME_SIZE - 1] != STOP_BYTE) {
+        return false;
+    }
+
+    std::memcpy(&m_rxData, data, sizeof(m_rxData));
+    m_originalRxDataPointer = &m_rxData;
     m_uartRxTimestamp       = HAL_GetTick();
+    m_isConnected           = (m_rxData.flag & FLAG_FAILSAFE) == 0;
     m_isDecodeCompleted     = false;
+    return true;
 }
 
 /**
@@ -298,13 +319,13 @@ void ET08ARemoteControl::receiveRxDataFromISR(const uint8_t *data)
 void ET08ARemoteControl::decodeRxData()
 {
     // 判断遥控器连接状态，若使用的数据过时超过100ms则认为遥控器断开
-    if (HAL_GetTick() - m_uartRxTimestamp > 100 || m_originalRxDataPointer->startByte != 0x0F || m_originalRxDataPointer == nullptr) {
+    if (m_originalRxDataPointer == nullptr || HAL_GetTick() - m_uartRxTimestamp > 100) {
         m_isConnected = false;
         return;
     }
 
-    // 遥控器掉线时stopByte为0x0F
-    m_isConnected = !(m_originalRxDataPointer->stopByte == 0x0F);
+    // failsafe置位表示失控保护已激活；frame lost仅表示当前帧丢失
+    m_isConnected = (m_originalRxDataPointer->flag & FLAG_FAILSAFE) == 0;
 
     // 解码遥控器数据, 每次接收数据仅解码一次
     if (m_isDecodeCompleted) return;

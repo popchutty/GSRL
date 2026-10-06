@@ -47,12 +47,31 @@
 /* USER CODE BEGIN Variables */
 
 /* USER CODE END Variables */
-/* Definitions for test */
-osThreadId_t testHandle;
-const osThreadAttr_t test_attributes = {
-  .name = "test",
-  .stack_size = 128 * 4,
+/* Definitions for gimbal application tasks */
+osThreadId_t gimbalHandle;
+const osThreadAttr_t gimbal_attributes = {
+  .name = "gimbal",
+  .stack_size = 4096,
+  .priority = (osPriority_t) osPriorityAboveNormal,
+};
+osThreadId_t imuHandle;
+const osThreadAttr_t imu_attributes = {
+  .name = "imu",
+  .stack_size = 2048,
+  .priority = (osPriority_t) osPriorityHigh,
+};
+osThreadId_t gimbalROSHandle;
+const osThreadAttr_t gimbalROS_attributes = {
+  .name = "gimbalROS",
+  .stack_size = 3072,
   .priority = (osPriority_t) osPriorityNormal,
+};
+/* Definitions for microROS */
+osThreadId_t microROSHandle;
+const osThreadAttr_t microROS_attributes = {
+  .name = "microROS",
+  .stack_size = 2048 * 4,
+  .priority = (osPriority_t) osPriorityBelowNormal,
 };
 
 /* Private function prototypes -----------------------------------------------*/
@@ -60,7 +79,10 @@ const osThreadAttr_t test_attributes = {
 
 /* USER CODE END FunctionPrototypes */
 
-void test_task(void *argument);
+void gimbal_task(void *argument);
+void imu_task(void *argument);
+void gimbal_ros_task(void *argument);
+void microROS_main(void *argument);
 
 extern void MX_USB_DEVICE_Init(void);
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
@@ -92,8 +114,20 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
-  /* creation of test */
-  testHandle = osThreadNew(test_task, NULL, &test_attributes);
+  /* creation of microROS */
+#if GSRL_ENABLE_MICROROS
+  microROSHandle = osThreadNew(microROS_main, NULL, &microROS_attributes);
+  configASSERT(microROSHandle != NULL);
+#endif
+
+#if GSRL_GIMBAL_APP
+  imuHandle = osThreadNew(imu_task, NULL, &imu_attributes);
+  gimbalHandle = osThreadNew(gimbal_task, NULL, &gimbal_attributes);
+  gimbalROSHandle = osThreadNew(gimbal_ros_task, NULL, &gimbalROS_attributes);
+  configASSERT(imuHandle != NULL);
+  configASSERT(gimbalHandle != NULL);
+  configASSERT(gimbalROSHandle != NULL);
+#endif
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -105,24 +139,22 @@ void MX_FREERTOS_Init(void) {
 
 }
 
-/* USER CODE BEGIN Header_test_task */
+/* USER CODE BEGIN Header_microROS_main */
 /**
-  * @brief  Function implementing the test thread.
-  * @param  argument: Not used
-  * @retval None
-  */
-/* USER CODE END Header_test_task */
-__weak void test_task(void *argument)
+* @brief Function implementing the microROS thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_microROS_main */
+__weak void microROS_main(void *argument)
 {
-  /* init code for USB_DEVICE */
-  MX_USB_DEVICE_Init();
-  /* USER CODE BEGIN test_task */
+  /* USER CODE BEGIN microROS_main */
   /* Infinite loop */
   for(;;)
   {
     osDelay(1);
   }
-  /* USER CODE END test_task */
+  /* USER CODE END microROS_main */
 }
 
 /* Private application code --------------------------------------------------*/

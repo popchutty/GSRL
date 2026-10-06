@@ -1,0 +1,12 @@
+std_msgs/Header header
+bool supplier_1_occupation
+bool supplier_2_occupation
+bool supplier_3_occupation
+bool power_rune_activation_point_occupation
+bool small_power_rune_activation_status
+bool big_power_rune_activation_status
+bool r2b2_ground_occupation
+bool r3b3_ground_occupation
+bool r4b4_ground_occupation
+bool base_has_shield
+bool outpost_alive
