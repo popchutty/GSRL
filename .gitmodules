@@ -4,3 +4,6 @@
 [submodule "GSRL/Dependence/CMSIS-DSP"]
 	path = GSRL/Dependence/CMSIS-DSP
 	url = https://github.com/ARM-software/CMSIS-DSP.git
+[submodule "GSRL/Dependence/micro_ros_stm32cubemx_utils"]
+	path = GSRL/Dependence/micro_ros_stm32cubemx_utils
+	url = https://github.com/micro-ROS/micro_ros_stm32cubemx_utils.git

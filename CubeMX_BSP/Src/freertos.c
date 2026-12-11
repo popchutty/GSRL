@@ -6,7 +6,7 @@
   ******************************************************************************
   * @attention
   *
-  * Copyright (c) 2024 STMicroelectronics.
+  * Copyright (c) 2026 STMicroelectronics.
   * All rights reserved.
   *
   * This software is licensed under terms that can be found in the LICENSE file
@@ -29,6 +29,7 @@
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
+typedef StaticTask_t osStaticThreadDef_t;
 /* USER CODE BEGIN PTD */
 
 /* USER CODE END PTD */
@@ -54,6 +55,18 @@ const osThreadAttr_t test_attributes = {
   .stack_size = 128 * 4,
   .priority = (osPriority_t) osPriorityNormal,
 };
+/* Definitions for microROS */
+osThreadId_t microROSHandle;
+uint32_t microROSBuffer[ 4096 ];
+osStaticThreadDef_t microROSControlBlock;
+const osThreadAttr_t microROS_attributes = {
+  .name = "microROS",
+  .cb_mem = &microROSControlBlock,
+  .cb_size = sizeof(microROSControlBlock),
+  .stack_mem = &microROSBuffer[0],
+  .stack_size = sizeof(microROSBuffer),
+  .priority = (osPriority_t) osPriorityBelowNormal,
+};
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
@@ -61,6 +74,7 @@ const osThreadAttr_t test_attributes = {
 /* USER CODE END FunctionPrototypes */
 
 void test_task(void *argument);
+void microROS_main(void *argument);
 
 extern void MX_USB_DEVICE_Init(void);
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
@@ -95,6 +109,9 @@ void MX_FREERTOS_Init(void) {
   /* creation of test */
   testHandle = osThreadNew(test_task, NULL, &test_attributes);
 
+  /* creation of microROS */
+  microROSHandle = osThreadNew(microROS_main, NULL, &microROS_attributes);
+
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
   /* USER CODE END RTOS_THREADS */
@@ -123,6 +140,24 @@ __weak void test_task(void *argument)
     osDelay(1);
   }
   /* USER CODE END test_task */
+}
+
+/* USER CODE BEGIN Header_microROS_main */
+/**
+* @brief Function implementing the microROS thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_microROS_main */
+__weak void microROS_main(void *argument)
+{
+  /* USER CODE BEGIN microROS_main */
+  /* Infinite loop */
+  for(;;)
+  {
+    osDelay(1);
+  }
+  /* USER CODE END microROS_main */
 }
 
 /* Private application code --------------------------------------------------*/
