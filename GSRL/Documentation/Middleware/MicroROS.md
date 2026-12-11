@@ -22,9 +22,9 @@
 
 ## 2 依赖与静态库
 
-`libmicroros.a` 与生成头文件体积大且可由 Docker 复现，因此以子模块形式提供工具链：
+主仓库自带 [STM32F407 预编译包](../../Dependence/microros-stm32f407.tar.gz)，包含静态库、配套头文件、包版本及消息类型清单。递归克隆后直接执行 `cmake --preset Debug` 和 `cmake --build --preset Debug` 即可；CMake 自动解包，不需要 Docker。目标为 Cortex-M4、FPv4-SP-D16、hard-float ABI。
 
-在仓库根目录用 Bash 执行（Windows 可使用 WSL）。本工程使用 CMake/Ninja，而上游 IDE 构建器从 /project 下的 *.mk 提取编译参数。下面只挂载 IDE 工具目录和临时参数文件。更换 MCU 时，请同步调整 CPU、FPU 和浮点 ABI。
+**仅在重新生成依赖时**使用保留的上游子模块和 Docker。在仓库根目录用 Bash 执行（Windows 可使用 WSL）。本工程使用 CMake/Ninja，而上游 IDE 构建器从 /project 下的 *.mk 提取编译参数。下面只挂载 IDE 工具目录和临时参数文件。更换 MCU 时，请同步调整 CPU、FPU 和浮点 ABI。
 
 ```bash
 git submodule update --init --recursive
@@ -42,7 +42,13 @@ libdir="$PWD/GSRL/Dependence/micro_ros_stm32cubemx_utils/microros_static_library
 )
 ```
 
-CMake 默认使用上述产物；也可用 `-DMICROROS_INCLUDE_DIR=` 和 `-DMICROROS_LIBRARY=` 指定一套匹配的头文件和静态库。
+重新生成后，可从子模块产物打包更新主仓库：
+
+```bash
+tar -czf GSRL/Dependence/microros-stm32f407.tar.gz -C "$libdir/libmicroros" libmicroros.a include built_packages available_ros2_types
+```
+
+也可用 `-DMICROROS_INCLUDE_DIR=` 和 `-DMICROROS_LIBRARY=` 指定一套匹配的头文件和静态库。
 
 本地消息包放入 `$libdir/library_generation/extra_packages/`，远程包登记在该目录的 `extra_packages.repos`。`colcon.meta` 用于设置构建参数，不负责发现包。如果静态库已存在，生成脚本会直接退出；更新包或参数后，先把 `$libdir/libmicroros` 移到尚不存在的备份路径，再执行上述命令。构建后可在产物的 `available_ros2_types` 中核对消息类型。
 
@@ -51,7 +57,7 @@ CMake 默认使用上述产物；也可用 `-DMICROROS_INCLUDE_DIR=` 和 `-DMICR
 | CMake 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `GSRL_ENABLE_MICROROS` | `OFF`(preset 中 `ON`) | 编译 `Middleware/MicroROS` 并链接 `libmicroros.a` |
-| `MICROROS_INCLUDE_DIR` / `MICROROS_LIBRARY` | 子模块产物 | 覆盖已有 micro-ROS 产物路径 |
+| `MICROROS_INCLUDE_DIR` / `MICROROS_LIBRARY` | 主仓库预编译包 | 覆盖已有 micro-ROS 产物路径 |
 
 `CMakePresets.json` 的 `Debug`/`Release` 默认开启 micro-ROS，不选择通信方式。示例将 USB CDC 字节流传给构造函数 `MicroROS microRos(usbStream)`；若改用 USART6，则传入生命周期覆盖连接期间的 `UARTByteStream demoStream(huart6)`。两者使用同一初始化接口，无需修改构建配置。
 

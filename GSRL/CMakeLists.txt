@@ -33,28 +33,28 @@ file(GLOB_RECURSE GSRL_TRANSPORT_SOURCES
 set(GSRL_MICROROS_SOURCES)
 if(GSRL_ENABLE_MICROROS)
     if(NOT TARGET microros)
-        set(GSRL_MICROROS_DEPENDENCY_DIR
-            "${CMAKE_CURRENT_SOURCE_DIR}/Dependence/micro_ros_stm32cubemx_utils/microros_static_library_ide/libmicroros")
-        set(MICROROS_INCLUDE_DIR "${MICROROS_INCLUDE_DIR}" CACHE PATH
-            "Directory containing the generated micro-ROS headers")
-        set(MICROROS_LIBRARY "${MICROROS_LIBRARY}" CACHE FILEPATH
-            "Path to the generated libmicroros.a")
-        if(MICROROS_INCLUDE_DIR STREQUAL "")
-            set(MICROROS_INCLUDE_DIR "${GSRL_MICROROS_DEPENDENCY_DIR}/include"
-                CACHE PATH "Directory containing the generated micro-ROS headers" FORCE)
-        endif()
-        if(MICROROS_LIBRARY STREQUAL "")
-            set(MICROROS_LIBRARY "${GSRL_MICROROS_DEPENDENCY_DIR}/libmicroros.a"
-                CACHE FILEPATH "Path to the generated libmicroros.a" FORCE)
+        set(MICROROS_INCLUDE_DIR "" CACHE PATH "Override the bundled micro-ROS headers")
+        set(MICROROS_LIBRARY "" CACHE FILEPATH "Override the bundled micro-ROS archive")
+        if(NOT MICROROS_INCLUDE_DIR OR NOT MICROROS_LIBRARY)
+            set(bundle "${CMAKE_CURRENT_SOURCE_DIR}/Dependence/microros-stm32f407.tar.gz")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bundle}")
+            file(SHA256 "${bundle}" bundle_hash)
+            string(SUBSTRING "${bundle_hash}" 0 12 bundle_id)
+            set(bundle_dir "${CMAKE_CURRENT_BINARY_DIR}/uros-${bundle_id}")
+            if(NOT EXISTS "${bundle_dir}/.complete")
+                file(ARCHIVE_EXTRACT INPUT "${bundle}" DESTINATION "${bundle_dir}")
+                file(TOUCH "${bundle_dir}/.complete")
+            endif()
+            if(NOT MICROROS_INCLUDE_DIR)
+                set(MICROROS_INCLUDE_DIR "${bundle_dir}/include")
+            endif()
+            if(NOT MICROROS_LIBRARY)
+                set(MICROROS_LIBRARY "${bundle_dir}/libmicroros.a")
+            endif()
         endif()
 
-        if(NOT EXISTS "${MICROROS_LIBRARY}" OR
-           NOT EXISTS "${MICROROS_INCLUDE_DIR}/rcl/rcl.h")
-            message(FATAL_ERROR
-                "GSRL_ENABLE_MICROROS requires either an existing 'microros' CMake "
-                "target or the generated artifacts in ${GSRL_MICROROS_DEPENDENCY_DIR}. "
-                "Generate them with Dependence/micro_ros_stm32cubemx_utils/"
-                "library_generation/library_generation.sh (see its README).")
+        if(NOT EXISTS "${MICROROS_LIBRARY}" OR NOT EXISTS "${MICROROS_INCLUDE_DIR}/rcl/rcl.h")
+            message(FATAL_ERROR "Invalid micro-ROS library or headers: ${MICROROS_LIBRARY}, ${MICROROS_INCLUDE_DIR}")
         endif()
 
         add_library(microros STATIC IMPORTED GLOBAL)
