@@ -47,17 +47,19 @@
 struct ET08ARawPacket {
 	uint8_t startByte;
 	uint8_t data[22];
+	uint8_t auxiliaryByte;
 	uint8_t stopByte;
 } __attribute__((packed));
 ```
 
-因此“一帧长度”为 24 字节。
+因此“一帧长度”为 25 字节。
 
 - `startByte`：期望为 `0x0F`
 - `data[22]`：协议 payload（按 11bit packed 方式编码）
+- `auxiliaryByte`：通道数据后的附加字节，当前不参与通道解包
 - `stopByte`：掉线判断用；当前实现中当其为 `0x0F` 时认为遥控器掉线
 
-注意：`ET08ARemoteControl::receiveRxDataFromISR()` 不检查 `Length`，仅把指针当作 `ET08ARawPacket*` 使用；因此回调里必须自行保证拿到的是“完整 24 字节的一帧”。
+回调将数据和实际长度交给接收基类。基类复制完整的 25 字节帧，控制循环读取独立快照。
 
 ### 3.2 通道解包与数值范围
 
@@ -83,26 +85,22 @@ struct ET08ARawPacket {
 
 工程中 UART 接收由 `UART_Init()` 启动（见 [GSRL/Driver/inc/drv_uart.h](../../Driver/inc/drv_uart.h)）。
 
-对于 ET08A，请把 `rxDataLimit` 至少设为 24，推荐直接设为 24：
+对于 ET08A，请把 `rxDataLimit` 设为 25：
 
 ```cpp
-UART_Init(&huartX, ET08AITCallback, 24);
+UART_Init(&huartX, ET08AITCallback, 25);
 ```
 
 ### 4.2 在 UART 回调中喂数据
 
-你需要实现一个回调函数（会在 `HAL_UARTEx_RxEventCallback` 里被调用）。强烈建议在回调里做长度校验：
+UART 回调传入缓冲区和本次接收长度。
 
 ```cpp
 extern "C" void ET08AITCallback(uint8_t *Buffer, uint16_t Length)
 {
-	if (Buffer == nullptr) return;                // drv_uart 错误回调会传 NULL
-	if (Length != 24) return;                     // 必须是一帧完整数据
-	et08a.receiveRxDataFromISR(Buffer);
+	et08a.receiveRxDataFromISR(Buffer, Length);
 }
 ```
-
-原因：当前 `ET08ARemoteControl` 把 `Buffer` 直接按 `ET08ARawPacket` 解读，长度不足会导致“解析到旧数据/随机数据”，严重时可能引发 HardFault 风险。
 
 ### 4.3 在控制循环里更新事件并读取数据
 
@@ -250,10 +248,10 @@ et08a.setConfig(cfg);
 
 ### 6.4 连接状态（isConnected）
 
-`isConnected()` 内部会调用 `decodeRxData()`，连接判断规则来自当前实现：
+`isConnected()` 读取本次 `updateEvent()` 确认的连接状态。
 
 - 超过 100ms 未收到新数据：判定掉线
-- `startByte != 0x0F`：判定无效帧/掉线
+- `startByte != 0x0F`：丢弃该帧，保留上次有效帧的时间戳
 - `stopByte == 0x0F`：判定遥控器掉线（ET08A 特性）
 
 ---
@@ -274,14 +272,12 @@ ET08ARemoteControl et08a([](){
 
 extern "C" void ET08AITCallback(uint8_t *Buffer, uint16_t Length)
 {
-	if (Buffer == nullptr) return;
-	if (Length != 24) return;
-	et08a.receiveRxDataFromISR(Buffer);
+	et08a.receiveRxDataFromISR(Buffer, Length);
 }
 
 void app_init()
 {
-	UART_Init(&huartX, ET08AITCallback, 24);
+	UART_Init(&huartX, ET08AITCallback, 25);
 }
 
 void control_loop_1ms()
@@ -306,14 +302,13 @@ void control_loop_1ms()
 
 ## 8：常见问题与注意事项
 
-1) 为什么回调里要判断 `Length == 24`？
+1) 接收回调需要提供什么？
 
-- 因为 `receiveRxDataFromISR()` 不校验长度；长度不对时，本类仍会把 `Buffer` 当作完整帧去解包。
+- 传入缓冲区和实际字节数。空指针或长度错误的帧会被丢弃。
 
-2) 为什么“上电后第一次读取”可能有风险？
+2) 首帧到达前可以读输入吗？
 
-- 当前 `decodeRxData()` 的实现中，会读取 `m_originalRxDataPointer->startByte`；如果你在从未收到过数据时就调用 getter/`isConnected()`，存在空指针风险。
-- 规避方法：确保 UART 已初始化并至少收到一帧后再进入控制逻辑；或在回调喂到数据前不调用相关接口。
+- 可以。连接状态为离线，模拟量为零，拨杆状态为错误，事件为无变化。
 
 3) UART 配置怎么设？
 
@@ -323,7 +318,7 @@ void control_loop_1ms()
 4) 事件跳变不准/总是 `NO_CHANGE`？
 
 - 确认每个控制周期只调用一次 `updateEvent()`。
-- 确认你的回调每帧都有喂到 `receiveRxDataFromISR()`，且 Length 恒为 24。
+- 确认完整帧的回调有喂到 `receiveRxDataFromISR()`，且 Length 为 25。
 
 5) 输出值不到 1.0 是正常的吗？
 
