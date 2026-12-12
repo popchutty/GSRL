@@ -8,6 +8,7 @@
             "binaryDir": "${sourceDir}/build/${presetName}",
 		    "toolchainFile": "${sourceDir}/CubeMX_BSP/cmake/gcc-arm-none-eabi.cmake",
             "cacheVariables": {
+                "GSRL_ENABLE_MICROROS": "ON"
             }
         },
         {
