@@ -46,6 +46,12 @@ add_subdirectory(CubeMX_BSP/cmake/stm32cubemx)
 # Add GSRL sources
 add_subdirectory(GSRL)
 
+if(GSRL_ENABLE_MICROROS)
+    # 由应用提供 CCM RAM 中的任务堆，为 DMA 缓冲区留出普通 SRAM。
+    target_sources(FreeRTOS PRIVATE GSRL/Middleware/Config/freertos_heap.c)
+    target_compile_definitions(FreeRTOS PRIVATE configAPPLICATION_ALLOCATED_HEAP=1)
+endif()
+
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
@@ -55,17 +61,13 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     Task/src/tsk_test.cpp
+    Task/src/tsk_microros.cpp
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
     Task/inc
-)
-
-# Add project symbols (macros)
-target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined symbols
 )
 
 # Add compile options

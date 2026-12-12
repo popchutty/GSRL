@@ -62,7 +62,7 @@ extern "C" void test_task(void *argument)
  */
 extern "C" void dr16ITCallback(uint8_t *Buffer, uint16_t Length)
 {
-    dr16.receiveRxDataFromISR(Buffer);
+    dr16.receiveRxDataFromISR(Buffer, Length);
 }
 
 extern "C" void can1RxCallback(can_rx_message_t *pRxMsg)

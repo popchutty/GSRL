@@ -13,6 +13,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "dvc_remotecontrol.hpp"
 #include "alg_crc.hpp"
+#include <cstring>
 
 /* Typedef -------------------------------------------------------------------*/
 
@@ -30,24 +31,14 @@
  *                          RemoteControl遥控器基类实现
  ******************************************************************************/
 
-/**
- * @brief 构造函数，初始化成员变量，设置摇杆死区
- * @param stickDeadZone 遥控器摇杆死区, 范围:[0.0, 1.0), 默认0.0f
- * @note 该构造函数不可被外部调用，需由派生类构造函数调用
- */
-RemoteControl::RemoteControl(fp32 stickDeadZone)
-    : m_uartRxTimestamp(0),
-      m_isConnected(false),
-      m_isDecodeCompleted(false),
-      m_stickDeadZone(stickDeadZone) {}
-
-RemoteControl::SwitchEvent2Pos RemoteControl::judgeSwitchEvent(SwitchStatus2Pos currentStatus, SwitchStatus2Pos lastStatus)
+RemoteControl::SwitchEvent2Pos RemoteControl::judgeEvent(SwitchStatus2Pos currentStatus, SwitchStatus2Pos lastStatus)
 {
+    if (lastStatus == SwitchStatus2Pos::SWITCH_ERROR) return SwitchEvent2Pos::SWITCH_NO_CHANGE;
     // SwitchEvent2Pos枚举值:
     // SWITCH_UP     = 1
     // SWITCH_DOWN   = 2
     // SWITCH_ERROR  = -1
-    if (currentStatus == SwitchStatus2Pos::SWITCH_ERROR || lastStatus == SwitchStatus2Pos::SWITCH_ERROR) {
+    if (currentStatus == SwitchStatus2Pos::SWITCH_ERROR) {
         return SwitchEvent2Pos::SWITCH_EVENT_STATUS_ERROR;
     }
     // 使用枚举值差值判断跳变事件
@@ -67,14 +58,15 @@ RemoteControl::SwitchEvent2Pos RemoteControl::judgeSwitchEvent(SwitchStatus2Pos 
  * @brief 根据当前状态和上一次状态返回拨杆的跳变事件
  * @note 本函数为内部函数, 请勿在外部调用
  */
-RemoteControl::SwitchEvent3Pos RemoteControl::judgeSwitchEvent(SwitchStatus3Pos currentStatus, SwitchStatus3Pos lastStatus)
+RemoteControl::SwitchEvent3Pos RemoteControl::judgeEvent(SwitchStatus3Pos currentStatus, SwitchStatus3Pos lastStatus)
 {
+    if (lastStatus == SwitchStatus3Pos::SWITCH_ERROR) return SwitchEvent3Pos::SWITCH_NO_CHANGE;
     // SwitchEvent3Pos枚举值:
     // SWITCH_UP     = 1
     // SWITCH_DOWN   = 2
     // SWITCH_MIDDLE = 3
     // SWITCH_ERROR  = -1
-    if (currentStatus == SwitchStatus3Pos::SWITCH_ERROR || lastStatus == SwitchStatus3Pos::SWITCH_ERROR) {
+    if (currentStatus == SwitchStatus3Pos::SWITCH_ERROR) {
         return SwitchEvent3Pos::SWITCH_EVENT_STATUS_ERROR;
     }
     // 使用枚举值差值判断跳变事件
@@ -98,8 +90,9 @@ RemoteControl::SwitchEvent3Pos RemoteControl::judgeSwitchEvent(SwitchStatus3Pos 
  * @brief 根据当前状态和上一次状态返回按键的跳变事件
  * @note 本函数为内部函数, 请勿在外部调用
  */
-RemoteControl::KeyEvent RemoteControl::judgeKeyEvent(KeyStatus currentStatus, KeyStatus lastStatus)
+RemoteControl::KeyEvent RemoteControl::judgeEvent(KeyStatus currentStatus, KeyStatus lastStatus)
 {
+    if (lastStatus == KeyStatus::KEY_ERROR) return KeyEvent::KEY_NO_CHANGE;
     switch (static_cast<int8_t>(currentStatus) - static_cast<int8_t>(lastStatus)) {
         case 0:
             return KeyEvent::KEY_NO_CHANGE;
@@ -109,6 +102,14 @@ RemoteControl::KeyEvent RemoteControl::judgeKeyEvent(KeyStatus currentStatus, Ke
             return KeyEvent::KEY_TOGGLE_RELEASE_PRESS;
         default:
             return KeyEvent::KEY_NO_CHANGE;
+    }
+}
+
+void RemoteControl::updateKeyboard(Keyboard &keys, uint16_t bits)
+{
+    for (auto &key : keys) {
+        updateInput(key.status, key.event, static_cast<KeyStatus>(bits & 1U));
+        bits >>= 1;
     }
 }
 
@@ -133,102 +134,34 @@ fp32 RemoteControl::applyStickDeadZone(fp32 stickValue)
  ******************************************************************************/
 
 /**
- * @brief 构造函数，初始化遥控器接收数据地址指针和连接状态
+ * @brief 构造函数，设置摇杆死区
  */
 DR16RemoteControl::DR16RemoteControl(fp32 stickDeadZone)
-    : RemoteControl(stickDeadZone),
-      m_originalRxDataPointer(nullptr),
-      m_rightStickX(0.0f),
-      m_rightStickY(0.0f),
-      m_leftStickX(0.0f),
-      m_leftStickY(0.0f),
-      m_scrollWheel(0.0f),
-      m_rightSwitchStatus(SwitchStatus3Pos::SWITCH_ERROR),
-      m_lastRightSwitchStatus(SwitchStatus3Pos::SWITCH_ERROR),
-      m_rightSwitchEvent(SwitchEvent3Pos::SWITCH_EVENT_NO_UPDATE_ERROR),
-      m_leftSwitchStatus(SwitchStatus3Pos::SWITCH_ERROR),
-      m_lastLeftSwitchStatus(SwitchStatus3Pos::SWITCH_ERROR),
-      m_leftSwitchEvent(SwitchEvent3Pos::SWITCH_EVENT_NO_UPDATE_ERROR),
-      m_mouseXSpeed(0.0f),
-      m_mouseYSpeed(0.0f),
-      m_mouseWheelSpeed(0.0f),
-      m_mouseLeftKeyStatus(KeyStatus::KEY_ERROR),
-      m_lastMouseLeftKeyStatus(KeyStatus::KEY_ERROR),
-      m_mouseLeftKeyEvent(KeyEvent::KEY_EVENT_NO_UPDATE_ERROR),
-      m_mouseRightKeyStatus(KeyStatus::KEY_ERROR),
-      m_lastMouseRightKeyStatus(KeyStatus::KEY_ERROR),
-      m_mouseRightKeyEvent(KeyEvent::KEY_EVENT_NO_UPDATE_ERROR)
+    : FramedRemoteControl(stickDeadZone) {}
+
+DR16RemoteControl::FrameStatus DR16RemoteControl::checkFrame(const DR16OriginalRxData &frame) const
 {
-    // 初始化键盘按键状态数组
-    for (uint8_t i = 0; i < static_cast<uint8_t>(KeyboardKeyIndex::KEY_TOTAL_NUMBER); i++) {
-        m_keyboardKeyStatus[i]     = KeyStatus::KEY_ERROR;
-        m_lastKeyboardKeyStatus[i] = KeyStatus::KEY_ERROR;
-        m_keyboardKeyEvent[i]      = KeyEvent::KEY_EVENT_NO_UPDATE_ERROR;
-    }
+    if (!frame.Switch_1 || !frame.Switch_2 || frame.Mouse_Left_Key > 1 || frame.Mouse_Right_Key > 1)
+        return FrameStatus::Invalid;
+    return FrameStatus::Online;
 }
 
-/**
- * @brief 从中断中获取DR16遥控器接收数据地址，更新相关标志位
- * @param data DR16遥控器接收数据指针
- * @note 本函数不解码遥控器数据
- */
-void DR16RemoteControl::receiveRxDataFromISR(const uint8_t *data)
+void DR16RemoteControl::applyFrame(const DR16OriginalRxData &frame)
 {
-    m_originalRxDataPointer = (DR16OriginalRxData *)data;
-    m_uartRxTimestamp       = HAL_GetTick(); // 更新接收时间戳
-    m_isConnected           = true;          // 接收到数据则认为遥控器连接正常
-    m_isDecodeCompleted     = false;         // 标志解码未完成
-}
+    m_controls.rightStickX       = (fp32)(frame.Channel_0 - 1024) / 660.0f;
+    m_controls.rightStickY       = (fp32)(frame.Channel_1 - 1024) / 660.0f;
+    m_controls.leftStickX        = (fp32)(frame.Channel_2 - 1024) / 660.0f;
+    m_controls.leftStickY        = (fp32)(frame.Channel_3 - 1024) / 660.0f;
+    m_controls.scrollWheel       = (fp32)(frame.Channel_4 - 1024) / 660.0f;
+    m_controls.mouseXSpeed       = (fp32)(frame.Mouse_X / 32768.0f);
+    m_controls.mouseYSpeed       = (fp32)(frame.Mouse_Y / 32768.0f);
+    m_controls.mouseWheelSpeed   = (fp32)(frame.Mouse_Z / 32768.0f);
 
-/**
- * @brief 接收DR16遥控器数据后解码数据, 判断遥控器连接状态
- * @note 本函数在使用get函数获取遥控器数据时自动调用
- */
-void DR16RemoteControl::decodeRxData()
-{
-    // 判断遥控器连接状态，若使用的数据过时超过100ms则认为遥控器断开
-    if (HAL_GetTick() - m_uartRxTimestamp > 100 || m_originalRxDataPointer == nullptr) {
-        m_isConnected = false;
-        return;
-    }
-    // 解码遥控器数据, 每次接收数据仅解码一次
-    if (m_isDecodeCompleted) return;
-    m_rightStickX       = (fp32)(m_originalRxDataPointer->Channel_0 - 1024) / 660.0f;
-    m_rightStickY       = (fp32)(m_originalRxDataPointer->Channel_1 - 1024) / 660.0f;
-    m_leftStickX        = (fp32)(m_originalRxDataPointer->Channel_2 - 1024) / 660.0f;
-    m_leftStickY        = (fp32)(m_originalRxDataPointer->Channel_3 - 1024) / 660.0f;
-    m_scrollWheel       = (fp32)(m_originalRxDataPointer->Channel_4 - 1024) / 660.0f;
-    m_mouseXSpeed       = (fp32)(m_originalRxDataPointer->Mouse_X / 32768.0f);
-    m_mouseYSpeed       = (fp32)(m_originalRxDataPointer->Mouse_Y / 32768.0f);
-    m_mouseWheelSpeed   = (fp32)(m_originalRxDataPointer->Mouse_Z / 32768.0f);
-    m_isDecodeCompleted = true; // 更新解码完成标志，避免重复解码
-}
-
-/**
- * @brief 更新所有按键和拨杆的跳变事件并缓存
- * @note 使用get方法获取按键状态前请先调用本函数
- * @note 建议在每个控制循环的开头调用一次，且一个控制循环内只调用一次，以保证控制循环中获取的事件状态一致
- */
-void DR16RemoteControl::updateEvent()
-{
-    if (m_originalRxDataPointer == nullptr) return;
-    m_lastRightSwitchStatus   = m_rightSwitchStatus;
-    m_rightSwitchStatus       = (SwitchStatus3Pos)m_originalRxDataPointer->Switch_2;
-    m_rightSwitchEvent        = judgeSwitchEvent(m_rightSwitchStatus, m_lastRightSwitchStatus);
-    m_lastLeftSwitchStatus    = m_leftSwitchStatus;
-    m_leftSwitchStatus        = (SwitchStatus3Pos)m_originalRxDataPointer->Switch_1;
-    m_leftSwitchEvent         = judgeSwitchEvent(m_leftSwitchStatus, m_lastLeftSwitchStatus);
-    m_lastMouseLeftKeyStatus  = m_mouseLeftKeyStatus;
-    m_mouseLeftKeyStatus      = (KeyStatus)m_originalRxDataPointer->Mouse_Left_Key;
-    m_mouseLeftKeyEvent       = judgeKeyEvent(m_mouseLeftKeyStatus, m_lastMouseLeftKeyStatus);
-    m_lastMouseRightKeyStatus = m_mouseRightKeyStatus;
-    m_mouseRightKeyStatus     = (KeyStatus)m_originalRxDataPointer->Mouse_Right_Key;
-    m_mouseRightKeyEvent      = judgeKeyEvent(m_mouseRightKeyStatus, m_lastMouseRightKeyStatus);
-    for (uint8_t keyIndex = 0; keyIndex < static_cast<uint8_t>(KeyboardKeyIndex::KEY_TOTAL_NUMBER); keyIndex++) {
-        m_lastKeyboardKeyStatus[keyIndex] = m_keyboardKeyStatus[keyIndex];
-        m_keyboardKeyStatus[keyIndex]     = (KeyStatus)(m_originalRxDataPointer->Keyboard_Key >> keyIndex & 0x01);
-        m_keyboardKeyEvent[keyIndex]      = judgeKeyEvent(m_keyboardKeyStatus[keyIndex], m_lastKeyboardKeyStatus[keyIndex]);
-    }
+    updateInput(m_controls.rightSwitchStatus, m_controls.rightSwitchEvent, (SwitchStatus3Pos)frame.Switch_2);
+    updateInput(m_controls.leftSwitchStatus, m_controls.leftSwitchEvent, (SwitchStatus3Pos)frame.Switch_1);
+    updateInput(m_controls.mouseLeftKeyStatus, m_controls.mouseLeftKeyEvent, (KeyStatus)frame.Mouse_Left_Key);
+    updateInput(m_controls.mouseRightKeyStatus, m_controls.mouseRightKeyEvent, (KeyStatus)frame.Mouse_Right_Key);
+    updateKeyboard(m_controls.keyboard, frame.Keyboard_Key);
 }
 
 /******************************************************************************
@@ -241,36 +174,7 @@ void DR16RemoteControl::updateEvent()
  * @param stickDeadZone 遥控器摇杆死区, 范围:[0.0, 1.0), 默认0.0f
  */
 ET08ARemoteControl::ET08ARemoteControl(Config config, fp32 stickDeadZone)
-    : RemoteControl(stickDeadZone),
-      m_originalRxDataPointer(nullptr),
-      m_protocolData{},
-      m_config(config),
-      m_switchSA(SwitchStatus2Pos::SWITCH_ERROR),
-      m_switchSD(SwitchStatus2Pos::SWITCH_ERROR),
-      m_lastSwitchSA(SwitchStatus2Pos::SWITCH_ERROR),
-      m_lastSwitchSD(SwitchStatus2Pos::SWITCH_ERROR),
-      m_eventSA(SwitchEvent2Pos::SWITCH_EVENT_NO_UPDATE_ERROR),
-      m_eventSD(SwitchEvent2Pos::SWITCH_EVENT_NO_UPDATE_ERROR),
-      m_switchSB(SwitchStatus3Pos::SWITCH_ERROR),
-      m_switchSC(SwitchStatus3Pos::SWITCH_ERROR),
-      m_lastSwitchSB(SwitchStatus3Pos::SWITCH_ERROR),
-      m_lastSwitchSC(SwitchStatus3Pos::SWITCH_ERROR),
-      m_eventSB(SwitchEvent3Pos::SWITCH_EVENT_NO_UPDATE_ERROR),
-      m_eventSC(SwitchEvent3Pos::SWITCH_EVENT_NO_UPDATE_ERROR),
-      m_knobLD(0.0f),
-      m_knobRD(0.0f),
-      m_trimmerT1(0.0f),
-      m_trimmerT2(0.0f),
-      m_trimmerT3(0.0f),
-      m_trimmerT4(0.0f),
-      m_rightStickX(0.0f),
-      m_rightStickY(0.0f),
-      m_leftStickX(0.0f),
-      m_leftStickY(0.0f),
-      m_rightSwitchStatus(SwitchStatus3Pos::SWITCH_ERROR),
-      m_rightSwitchEvent(SwitchEvent3Pos::SWITCH_EVENT_NO_UPDATE_ERROR),
-      m_leftSwitchStatus(SwitchStatus3Pos::SWITCH_ERROR),
-      m_leftSwitchEvent(SwitchEvent3Pos::SWITCH_EVENT_NO_UPDATE_ERROR) {}
+    : FramedRemoteControl(stickDeadZone), m_protocolData{}, m_config(config) {}
 
 /**
  * @brief 单参数构造函数，使用默认通道配置
@@ -279,93 +183,58 @@ ET08ARemoteControl::ET08ARemoteControl(Config config, fp32 stickDeadZone)
 ET08ARemoteControl::ET08ARemoteControl(fp32 stickDeadZone)
     : ET08ARemoteControl(Config{}, stickDeadZone) {}
 
-/**
- * @brief 从中断中获取ET08A遥控器接收数据地址，更新相关标志位
- * @param data ET08A遥控器接收数据指针
- * @note 本函数不解码遥控器数据
- */
-void ET08ARemoteControl::receiveRxDataFromISR(const uint8_t *data)
+ET08ARemoteControl::FrameStatus ET08ARemoteControl::checkFrame(const ET08ARawPacket &frame) const
 {
-    m_originalRxDataPointer = (ET08ARawPacket *)data;
-    m_uartRxTimestamp       = HAL_GetTick();
-    m_isDecodeCompleted     = false;
+    if (frame.startByte != 0x0F) return FrameStatus::Invalid;
+    return frame.stopByte == 0x0F ? FrameStatus::Offline : FrameStatus::Online;
 }
 
-/**
- * @brief 接收ET08A遥控器数据后解码数据, 判断遥控器连接状态
- * @note 本函数在使用get函数获取遥控器数据时自动调用
- */
-void ET08ARemoteControl::decodeRxData()
+void ET08ARemoteControl::applyFrame(const ET08ARawPacket &frame)
 {
-    // 判断遥控器连接状态，若使用的数据过时超过100ms则认为遥控器断开
-    if (HAL_GetTick() - m_uartRxTimestamp > 100 || m_originalRxDataPointer->startByte != 0x0F || m_originalRxDataPointer == nullptr) {
-        m_isConnected = false;
-        return;
-    }
-
-    // 遥控器掉线时stopByte为0x0F
-    m_isConnected = !(m_originalRxDataPointer->stopByte == 0x0F);
-
-    // 解码遥控器数据, 每次接收数据仅解码一次
-    if (m_isDecodeCompleted) return;
-
-    parseET08AProtocol(m_originalRxDataPointer->data, m_protocolData);
+    parseET08AProtocol(frame.data, m_protocolData);
 
     // ET08A遥控器通道值范围是[353, 1694], 中点1024
     // 为保证数值在[-1.0, 1.0]范围内且保证线性性, 取较大的下限偏移量671, 最终归一化数值范围是[-1.0, 0.9985]
-    m_rightStickX = (m_protocolData.rightStickX - 1024) / 671.0f;
-    m_rightStickY = (m_protocolData.rightStickY - 1024) / 671.0f;
-    m_leftStickX  = (m_protocolData.leftStickX - 1024) / 671.0f;
-    m_leftStickY  = (m_protocolData.leftStickY - 1024) / 671.0f;
-    m_knobLD      = (m_protocolData.knobLD - 1024) / 671.0f;
-    m_knobRD      = (m_protocolData.knobRD - 1024) / 671.0f;
-    m_trimmerT1   = (m_protocolData.trimmerT1 - 1024) / 671.0f;
-    m_trimmerT2   = (m_protocolData.trimmerT2 - 1024) / 671.0f;
-    m_trimmerT3   = (m_protocolData.trimmerT3 - 1024) / 671.0f;
-    m_trimmerT4   = (m_protocolData.trimmerT4 - 1024) / 671.0f;
+    m_controls.rightStickX = (m_protocolData.rightStickX - 1024) / 671.0f;
+    m_controls.rightStickY = (m_protocolData.rightStickY - 1024) / 671.0f;
+    m_controls.leftStickX  = (m_protocolData.leftStickX - 1024) / 671.0f;
+    m_controls.leftStickY  = (m_protocolData.leftStickY - 1024) / 671.0f;
+    m_controls.knobLD      = (m_protocolData.knobLD - 1024) / 671.0f;
+    m_controls.knobRD      = (m_protocolData.knobRD - 1024) / 671.0f;
+    m_controls.trimmerT1   = (m_protocolData.trimmerT1 - 1024) / 671.0f;
+    m_controls.trimmerT2   = (m_protocolData.trimmerT2 - 1024) / 671.0f;
+    m_controls.trimmerT3   = (m_protocolData.trimmerT3 - 1024) / 671.0f;
+    m_controls.trimmerT4   = (m_protocolData.trimmerT4 - 1024) / 671.0f;
 
-    m_isDecodeCompleted = true;
-}
-
-/**
- * @brief 更新所有按键和拨杆的跳变事件并缓存
- * @note 使用get方法获取按键状态前请先调用本函数
- * @note 建议在每个控制循环的开头调用一次，且一个控制循环内只调用一次，以保证控制循环中获取的事件状态一致
- */
-void ET08ARemoteControl::updateEvent()
-{
-    if (m_originalRxDataPointer == nullptr) return;
-    decodeRxData();
-
-    m_lastSwitchSA = m_switchSA;
-    m_lastSwitchSB = m_switchSB;
+    const auto lastSA = m_controls.switchSA;
+    const auto lastSB = m_controls.switchSB;
     if (m_config.switchSASB != ET08AChannelIndex::CH_NONE) { // SA和SB复用通道, SB微调
         if (m_protocolData.switchSASB < 1024) {
-            m_switchSA = SwitchStatus2Pos::SWITCH_UP;
+            m_controls.switchSA = SwitchStatus2Pos::SWITCH_UP;
             switch ((m_protocolData.switchSASB - 151) / 201) {
                 case 0:
-                    m_switchSB = SwitchStatus3Pos::SWITCH_UP;
+                    m_controls.switchSB = SwitchStatus3Pos::SWITCH_UP;
                     break;
                 case 1:
-                    m_switchSB = SwitchStatus3Pos::SWITCH_MIDDLE;
+                    m_controls.switchSB = SwitchStatus3Pos::SWITCH_MIDDLE;
                     break;
                 case 2:
-                    m_switchSB = SwitchStatus3Pos::SWITCH_DOWN;
+                    m_controls.switchSB = SwitchStatus3Pos::SWITCH_DOWN;
                     break;
                 default:
                     break;
             }
         } else {
-            m_switchSA = SwitchStatus2Pos::SWITCH_DOWN;
+            m_controls.switchSA = SwitchStatus2Pos::SWITCH_DOWN;
             switch ((m_protocolData.switchSASB - 1493) / 201) {
                 case 0:
-                    m_switchSB = SwitchStatus3Pos::SWITCH_UP;
+                    m_controls.switchSB = SwitchStatus3Pos::SWITCH_UP;
                     break;
                 case 1:
-                    m_switchSB = SwitchStatus3Pos::SWITCH_MIDDLE;
+                    m_controls.switchSB = SwitchStatus3Pos::SWITCH_MIDDLE;
                     break;
                 case 2:
-                    m_switchSB = SwitchStatus3Pos::SWITCH_DOWN;
+                    m_controls.switchSB = SwitchStatus3Pos::SWITCH_DOWN;
                     break;
                 default:
                     break;
@@ -373,50 +242,50 @@ void ET08ARemoteControl::updateEvent()
         }
     } else { // SA和SB使用独立通道
         if (m_protocolData.switchSA < 1024) {
-            m_switchSA = SwitchStatus2Pos::SWITCH_UP;
+            m_controls.switchSA = SwitchStatus2Pos::SWITCH_UP;
         } else {
-            m_switchSA = SwitchStatus2Pos::SWITCH_DOWN;
+            m_controls.switchSA = SwitchStatus2Pos::SWITCH_DOWN;
         }
         if (m_protocolData.switchSB < 1024) {
-            m_switchSB = SwitchStatus3Pos::SWITCH_UP;
+            m_controls.switchSB = SwitchStatus3Pos::SWITCH_UP;
         } else if (m_protocolData.switchSB > 1024) {
-            m_switchSB = SwitchStatus3Pos::SWITCH_DOWN;
+            m_controls.switchSB = SwitchStatus3Pos::SWITCH_DOWN;
         } else {
-            m_switchSB = SwitchStatus3Pos::SWITCH_MIDDLE;
+            m_controls.switchSB = SwitchStatus3Pos::SWITCH_MIDDLE;
         }
     }
-    m_eventSA = judgeSwitchEvent(m_switchSA, m_lastSwitchSA);
-    m_eventSB = judgeSwitchEvent(m_switchSB, m_lastSwitchSB);
+    m_controls.eventSA = judgeEvent(m_controls.switchSA, lastSA);
+    m_controls.eventSB = judgeEvent(m_controls.switchSB, lastSB);
 
-    m_lastSwitchSC = m_switchSC;
-    m_lastSwitchSD = m_switchSD;
+    const auto lastSC = m_controls.switchSC;
+    const auto lastSD = m_controls.switchSD;
     if (m_config.switchSCSD != ET08AChannelIndex::CH_NONE) { // SC和SD复用通道, SC微调
         if (m_protocolData.switchSCSD < 1024) {
-            m_switchSD = SwitchStatus2Pos::SWITCH_UP;
+            m_controls.switchSD = SwitchStatus2Pos::SWITCH_UP;
             switch ((m_protocolData.switchSCSD - 151) / 201) {
                 case 0:
-                    m_switchSC = SwitchStatus3Pos::SWITCH_UP;
+                    m_controls.switchSC = SwitchStatus3Pos::SWITCH_UP;
                     break;
                 case 1:
-                    m_switchSC = SwitchStatus3Pos::SWITCH_MIDDLE;
+                    m_controls.switchSC = SwitchStatus3Pos::SWITCH_MIDDLE;
                     break;
                 case 2:
-                    m_switchSC = SwitchStatus3Pos::SWITCH_DOWN;
+                    m_controls.switchSC = SwitchStatus3Pos::SWITCH_DOWN;
                     break;
                 default:
                     break;
             }
         } else {
-            m_switchSD = SwitchStatus2Pos::SWITCH_DOWN;
+            m_controls.switchSD = SwitchStatus2Pos::SWITCH_DOWN;
             switch ((m_protocolData.switchSCSD - 1493) / 201) {
                 case 0:
-                    m_switchSC = SwitchStatus3Pos::SWITCH_UP;
+                    m_controls.switchSC = SwitchStatus3Pos::SWITCH_UP;
                     break;
                 case 1:
-                    m_switchSC = SwitchStatus3Pos::SWITCH_MIDDLE;
+                    m_controls.switchSC = SwitchStatus3Pos::SWITCH_MIDDLE;
                     break;
                 case 2:
-                    m_switchSC = SwitchStatus3Pos::SWITCH_DOWN;
+                    m_controls.switchSC = SwitchStatus3Pos::SWITCH_DOWN;
                     break;
                 default:
                     break;
@@ -424,20 +293,20 @@ void ET08ARemoteControl::updateEvent()
         }
     } else { // SC和SD使用独立通道
         if (m_protocolData.switchSC < 1024) {
-            m_switchSC = SwitchStatus3Pos::SWITCH_UP;
+            m_controls.switchSC = SwitchStatus3Pos::SWITCH_UP;
         } else if (m_protocolData.switchSC > 1024) {
-            m_switchSC = SwitchStatus3Pos::SWITCH_DOWN;
+            m_controls.switchSC = SwitchStatus3Pos::SWITCH_DOWN;
         } else {
-            m_switchSC = SwitchStatus3Pos::SWITCH_MIDDLE;
+            m_controls.switchSC = SwitchStatus3Pos::SWITCH_MIDDLE;
         }
         if (m_protocolData.switchSD < 1024) {
-            m_switchSD = SwitchStatus2Pos::SWITCH_UP;
+            m_controls.switchSD = SwitchStatus2Pos::SWITCH_UP;
         } else {
-            m_switchSD = SwitchStatus2Pos::SWITCH_DOWN;
+            m_controls.switchSD = SwitchStatus2Pos::SWITCH_DOWN;
         }
     }
-    m_eventSC = judgeSwitchEvent(m_switchSC, m_lastSwitchSC);
-    m_eventSD = judgeSwitchEvent(m_switchSD, m_lastSwitchSD);
+    m_controls.eventSC = judgeEvent(m_controls.switchSC, lastSC);
+    m_controls.eventSD = judgeEvent(m_controls.switchSD, lastSD);
 }
 
 /*
@@ -502,135 +371,41 @@ void ET08ARemoteControl::parseET08AProtocol(const uint8_t *buffer, ET08AProtocol
  * @brief 构造函数，初始化所有成员变量
  */
 VT13RemoteControl::VT13RemoteControl(fp32 stickDeadZone)
-    : RemoteControl(stickDeadZone),
-      m_originalRxDataPointer(nullptr),
-      m_rightStickX(0.0f),
-      m_rightStickY(0.0f),
-      m_leftStickX(0.0f),
-      m_leftStickY(0.0f),
-      m_scrollWheel(0.0f),
-      m_modeSwitchStatus(SwitchStatus3Pos::SWITCH_ERROR),
-      m_lastModeSwitchStatus(SwitchStatus3Pos::SWITCH_ERROR),
-      m_modeSwitchEvent(SwitchEvent3Pos::SWITCH_EVENT_NO_UPDATE_ERROR),
-      m_pauseKeyStatus(KeyStatus::KEY_ERROR),
-      m_lastPauseKeyStatus(KeyStatus::KEY_ERROR),
-      m_pauseKeyEvent(KeyEvent::KEY_EVENT_NO_UPDATE_ERROR),
-      m_fn1KeyStatus(KeyStatus::KEY_ERROR),
-      m_lastFn1KeyStatus(KeyStatus::KEY_ERROR),
-      m_fn1KeyEvent(KeyEvent::KEY_EVENT_NO_UPDATE_ERROR),
-      m_fn2KeyStatus(KeyStatus::KEY_ERROR),
-      m_lastFn2KeyStatus(KeyStatus::KEY_ERROR),
-      m_fn2KeyEvent(KeyEvent::KEY_EVENT_NO_UPDATE_ERROR),
-      m_triggerKeyStatus(KeyStatus::KEY_ERROR),
-      m_lastTriggerKeyStatus(KeyStatus::KEY_ERROR),
-      m_triggerKeyEvent(KeyEvent::KEY_EVENT_NO_UPDATE_ERROR),
-      m_mouseXSpeed(0.0f),
-      m_mouseYSpeed(0.0f),
-      m_mouseWheelSpeed(0.0f),
-      m_mouseLeftKeyStatus(KeyStatus::KEY_ERROR),
-      m_lastMouseLeftKeyStatus(KeyStatus::KEY_ERROR),
-      m_mouseLeftKeyEvent(KeyEvent::KEY_EVENT_NO_UPDATE_ERROR),
-      m_mouseRightKeyStatus(KeyStatus::KEY_ERROR),
-      m_lastMouseRightKeyStatus(KeyStatus::KEY_ERROR),
-      m_mouseRightKeyEvent(KeyEvent::KEY_EVENT_NO_UPDATE_ERROR),
-      m_mouseMiddleKeyStatus(KeyStatus::KEY_ERROR),
-      m_lastMouseMiddleKeyStatus(KeyStatus::KEY_ERROR),
-      m_mouseMiddleKeyEvent(KeyEvent::KEY_EVENT_NO_UPDATE_ERROR)
+    : FramedRemoteControl(stickDeadZone) {}
+
+VT13RemoteControl::FrameStatus VT13RemoteControl::checkFrame(const VT13OriginalRxData &frame) const
 {
-    for (uint8_t i = 0; i < static_cast<uint8_t>(KeyboardKeyIndex::KEY_TOTAL_NUMBER); i++) {
-        m_keyboardKeyStatus[i]     = KeyStatus::KEY_ERROR;
-        m_lastKeyboardKeyStatus[i] = KeyStatus::KEY_ERROR;
-        m_keyboardKeyEvent[i]      = KeyEvent::KEY_EVENT_NO_UPDATE_ERROR;
-    }
+    if (frame.sof1 != SOF_1 || frame.sof2 != SOF_2) return FrameStatus::Invalid;
+    return CRCCalculator::verifyCRC16(reinterpret_cast<const uint8_t *>(&frame), sizeof(frame))
+               ? FrameStatus::Online : FrameStatus::Invalid;
 }
 
-/**
- * @brief 从中断中获取VT13图传遥控器接收数据地址，更新相关标志位
- * @param data VT13图传遥控器接收数据指针
- * @note 内部校验帧头(0xA9 0x53)，不匹配时直接返回不做处理
- * @note 本函数不解码遥控器数据
- */
-void VT13RemoteControl::receiveRxDataFromISR(const uint8_t *data)
+void VT13RemoteControl::applyFrame(const VT13OriginalRxData &frame)
 {
-    if (data[0] != SOF_1 || data[1] != SOF_2) return;
-    m_originalRxDataPointer = (VT13OriginalRxData *)data;
-    m_uartRxTimestamp       = HAL_GetTick();
-    m_isConnected           = true;
-    m_isDecodeCompleted     = false;
-}
+    m_controls.rightStickX       = (fp32)(frame.Channel_0 - 1024) / 660.0f;
+    m_controls.rightStickY       = (fp32)(frame.Channel_1 - 1024) / 660.0f;
+    m_controls.leftStickY        = (fp32)(frame.Channel_2 - 1024) / 660.0f;
+    m_controls.leftStickX        = (fp32)(frame.Channel_3 - 1024) / 660.0f;
+    m_controls.scrollWheel       = (fp32)(frame.Wheel - 1024) / 660.0f;
+    m_controls.mouseXSpeed       = (fp32)(frame.Mouse_X / 32768.0f);
+    m_controls.mouseYSpeed       = (fp32)(frame.Mouse_Y / 32768.0f);
+    m_controls.mouseWheelSpeed   = (fp32)(frame.Mouse_Z / 32768.0f);
 
-/**
- * @brief 接收VT13图传遥控器数据后解码数据, 判断连接状态
- * @note 本函数在使用get函数获取遥控器数据时自动调用
- */
-void VT13RemoteControl::decodeRxData()
-{
-    // 判断连接状态，若数据过时超过100ms则认为断开
-    if (HAL_GetTick() - m_uartRxTimestamp > 100 || m_originalRxDataPointer == nullptr) {
-        m_isConnected = false;
-        return;
-    }
-    // 每次接收数据仅解码一次
-    if (m_isDecodeCompleted) return;
-    // CRC16校验
-    if (!CRCCalculator::verifyCRC16((const uint8_t *)m_originalRxDataPointer, FRAME_SIZE)) {
-        return;
-    }
-    m_rightStickX       = (fp32)(m_originalRxDataPointer->Channel_0 - 1024) / 660.0f;
-    m_rightStickY       = (fp32)(m_originalRxDataPointer->Channel_1 - 1024) / 660.0f;
-    m_leftStickY        = (fp32)(m_originalRxDataPointer->Channel_2 - 1024) / 660.0f;
-    m_leftStickX        = (fp32)(m_originalRxDataPointer->Channel_3 - 1024) / 660.0f;
-    m_scrollWheel       = (fp32)(m_originalRxDataPointer->Wheel - 1024) / 660.0f;
-    m_mouseXSpeed       = (fp32)(m_originalRxDataPointer->Mouse_X / 32768.0f);
-    m_mouseYSpeed       = (fp32)(m_originalRxDataPointer->Mouse_Y / 32768.0f);
-    m_mouseWheelSpeed   = (fp32)(m_originalRxDataPointer->Mouse_Z / 32768.0f);
-    m_isDecodeCompleted = true;
-}
-
-/**
- * @brief 更新所有按键和拨杆的跳变事件并缓存
- * @note 使用get方法获取按键状态前请先调用本函数
- * @note 建议在每个控制循环的开头调用一次，且一个控制循环内只调用一次，以保证控制循环中获取的事件状态一致
- */
-void VT13RemoteControl::updateEvent()
-{
-    if (m_originalRxDataPointer == nullptr) return;
-    // 档位开关
-    m_lastModeSwitchStatus = m_modeSwitchStatus;
-    m_modeSwitchStatus     = mapModeSwitch(m_originalRxDataPointer->Mode_Switch);
-    m_modeSwitchEvent      = judgeSwitchEvent(m_modeSwitchStatus, m_lastModeSwitchStatus);
+    updateInput(m_controls.modeSwitchStatus, m_controls.modeSwitchEvent, mapModeSwitch(frame.Mode_Switch));
     // 暂停键
-    m_lastPauseKeyStatus = m_pauseKeyStatus;
-    m_pauseKeyStatus     = (KeyStatus)m_originalRxDataPointer->Pause;
-    m_pauseKeyEvent      = judgeKeyEvent(m_pauseKeyStatus, m_lastPauseKeyStatus);
+    updateInput(m_controls.pauseKeyStatus, m_controls.pauseKeyEvent, (KeyStatus)frame.Pause);
     // 自定义按键(左)
-    m_lastFn1KeyStatus = m_fn1KeyStatus;
-    m_fn1KeyStatus     = (KeyStatus)m_originalRxDataPointer->Fn_1;
-    m_fn1KeyEvent      = judgeKeyEvent(m_fn1KeyStatus, m_lastFn1KeyStatus);
+    updateInput(m_controls.fn1KeyStatus, m_controls.fn1KeyEvent, (KeyStatus)frame.Fn_1);
     // 自定义按键(右)
-    m_lastFn2KeyStatus = m_fn2KeyStatus;
-    m_fn2KeyStatus     = (KeyStatus)m_originalRxDataPointer->Fn_2;
-    m_fn2KeyEvent      = judgeKeyEvent(m_fn2KeyStatus, m_lastFn2KeyStatus);
+    updateInput(m_controls.fn2KeyStatus, m_controls.fn2KeyEvent, (KeyStatus)frame.Fn_2);
     // 瞄准键
-    m_lastTriggerKeyStatus = m_triggerKeyStatus;
-    m_triggerKeyStatus     = (KeyStatus)m_originalRxDataPointer->Trigger;
-    m_triggerKeyEvent      = judgeKeyEvent(m_triggerKeyStatus, m_lastTriggerKeyStatus);
+    updateInput(m_controls.triggerKeyStatus, m_controls.triggerKeyEvent, (KeyStatus)frame.Trigger);
     // 鼠标按键
-    m_lastMouseLeftKeyStatus   = m_mouseLeftKeyStatus;
-    m_mouseLeftKeyStatus       = (KeyStatus)m_originalRxDataPointer->Mouse_Left;
-    m_mouseLeftKeyEvent        = judgeKeyEvent(m_mouseLeftKeyStatus, m_lastMouseLeftKeyStatus);
-    m_lastMouseRightKeyStatus  = m_mouseRightKeyStatus;
-    m_mouseRightKeyStatus      = (KeyStatus)m_originalRxDataPointer->Mouse_Right;
-    m_mouseRightKeyEvent       = judgeKeyEvent(m_mouseRightKeyStatus, m_lastMouseRightKeyStatus);
-    m_lastMouseMiddleKeyStatus = m_mouseMiddleKeyStatus;
-    m_mouseMiddleKeyStatus     = (KeyStatus)m_originalRxDataPointer->Mouse_Middle;
-    m_mouseMiddleKeyEvent      = judgeKeyEvent(m_mouseMiddleKeyStatus, m_lastMouseMiddleKeyStatus);
+    updateInput(m_controls.mouseLeftKeyStatus, m_controls.mouseLeftKeyEvent, (KeyStatus)frame.Mouse_Left);
+    updateInput(m_controls.mouseRightKeyStatus, m_controls.mouseRightKeyEvent, (KeyStatus)frame.Mouse_Right);
+    updateInput(m_controls.mouseMiddleKeyStatus, m_controls.mouseMiddleKeyEvent, (KeyStatus)frame.Mouse_Middle);
     // 键盘按键
-    for (uint8_t keyIndex = 0; keyIndex < static_cast<uint8_t>(KeyboardKeyIndex::KEY_TOTAL_NUMBER); keyIndex++) {
-        m_lastKeyboardKeyStatus[keyIndex] = m_keyboardKeyStatus[keyIndex];
-        m_keyboardKeyStatus[keyIndex]     = (KeyStatus)(m_originalRxDataPointer->Keyboard_Key >> keyIndex & 0x01);
-        m_keyboardKeyEvent[keyIndex]      = judgeKeyEvent(m_keyboardKeyStatus[keyIndex], m_lastKeyboardKeyStatus[keyIndex]);
-    }
+    updateKeyboard(m_controls.keyboard, frame.Keyboard_Key);
 }
 
 /**
