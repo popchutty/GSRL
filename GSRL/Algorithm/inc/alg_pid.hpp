@@ -32,6 +32,27 @@ public:
 };
 
 /**
+ * @brief 固定采样周期的目标前馈，每个控制环独立保存目标历史。
+ * @note 输出为 gain * r[k] + deltaGain * (r[k] - r[k-1])。
+ *       若按目标变化率整定，deltaGain 应包含 1/Ts。首次采样的差分为零。
+ */
+class SetPointFeedForward
+{
+public:
+    struct Param {
+        fp32 gain      = 0.0f;
+        fp32 deltaGain = 0.0f;
+    };
+
+    fp32 calculate(fp32 setPoint, const Param &param);
+    void reset();
+
+private:
+    fp32 m_previous = 0.0f;
+    bool m_hasPrevious = false;
+};
+
+/**
  * @brief 简单PID控制器
  * @note 该PID控制器支持位置式和增量式PID控制，改自大疆官方开源
  */
@@ -49,6 +70,7 @@ public:
         fp32 Kd;
         fp32 outputLimit;
         fp32 intergralLimit;
+        SetPointFeedForward::Param feedForward{}; // 默认关闭，内外环可分别配置
     };
 
     struct PIDData {
@@ -60,12 +82,15 @@ public:
         fp32 dOut;
         fp32 derivativeHistory[3]; // 微分项 0最新 1上一次 2上上次
         fp32 errorHistory[3];      // 误差项 0最新 1上一次 2上上次
+        fp32 feedbackOut;          // 位置式为 P+I+D，增量式为限幅后的反馈累加值
+        fp32 feedForwardOut;       // 与反馈相加后再对总输出限幅
     };
 
 private:
     PIDMode m_mode;
     PIDParam m_param;
     PIDData m_data;
+    SetPointFeedForward m_feedForward;
     Filter<fp32> *m_filter; // 滤波器接口
 
 public:
