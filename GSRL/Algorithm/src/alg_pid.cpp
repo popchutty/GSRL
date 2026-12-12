@@ -26,6 +26,22 @@
 
 /* User code -----------------------------------------------------------------*/
 
+fp32 SetPointFeedForward::calculate(fp32 setPoint, const Param &param)
+{
+    fp32 output = param.gain * setPoint;
+    if (m_hasPrevious && param.deltaGain != 0.0f) {
+        output += param.deltaGain * (setPoint - m_previous);
+    }
+    m_previous    = setPoint;
+    m_hasPrevious = true;
+    return output;
+}
+
+void SetPointFeedForward::reset()
+{
+    m_hasPrevious = false;
+}
+
 /******************************************************************************
  *                            SimplePID类实现
  ******************************************************************************/
@@ -73,8 +89,7 @@ fp32 SimplePID::controllerCalculate(fp32 setPoint, const fp32 *feedBackData, uin
         m_data.derivativeHistory[0] = (m_data.errorHistory[0] - m_data.errorHistory[1]);
         m_data.dOut                 = m_param.Kd * m_data.derivativeHistory[0];
         GSRLMath::constrain(m_data.iOut, m_param.intergralLimit);
-        m_data.output = m_data.pOut + m_data.iOut + m_data.dOut;
-        GSRLMath::constrain(m_data.output, m_param.outputLimit);
+        m_data.feedbackOut = m_data.pOut + m_data.iOut + m_data.dOut;
     } else if (m_mode == PID_DELTA) {
         m_data.pOut                 = m_param.Kp * (m_data.errorHistory[0] - m_data.errorHistory[1]);
         m_data.iOut                 = m_param.Ki * m_data.errorHistory[0];
@@ -82,9 +97,13 @@ fp32 SimplePID::controllerCalculate(fp32 setPoint, const fp32 *feedBackData, uin
         m_data.derivativeHistory[1] = m_data.derivativeHistory[0];
         m_data.derivativeHistory[0] = (m_data.errorHistory[0] - 2.0f * m_data.errorHistory[1] + m_data.errorHistory[2]);
         m_data.dOut                 = m_param.Kd * m_data.derivativeHistory[0];
-        m_data.output += m_data.pOut + m_data.iOut + m_data.dOut;
-        GSRLMath::constrain(m_data.output, m_param.outputLimit);
+        // 只累加反馈增量，避免把上一周期的前馈带入本周期。
+        m_data.feedbackOut += m_data.pOut + m_data.iOut + m_data.dOut;
+        GSRLMath::constrain(m_data.feedbackOut, m_param.outputLimit);
     }
+    m_data.feedForwardOut = m_feedForward.calculate(setPoint, m_param.feedForward);
+    m_data.output         = m_data.feedbackOut + m_data.feedForwardOut;
+    GSRLMath::constrain(m_data.output, m_param.outputLimit);
     return m_data.output;
 }
 
@@ -95,10 +114,8 @@ fp32 SimplePID::controllerCalculate(fp32 setPoint, const fp32 *feedBackData, uin
 void SimplePID::pidClear()
 {
     if (m_filter != nullptr) m_filter->reset();
-    m_data.errorHistory[0] = m_data.errorHistory[1] = m_data.errorHistory[2] = 0.0f;
-    m_data.derivativeHistory[0] = m_data.derivativeHistory[1] = m_data.derivativeHistory[2] = 0.0f;
-    m_data.pOut = m_data.iOut = m_data.dOut = m_data.output = 0.0f;
-    m_data.setPoint = m_data.feedBackData = 0.0f;
+    m_feedForward.reset();
+    m_data = {};
 }
 
 /**
@@ -107,6 +124,9 @@ void SimplePID::pidClear()
  */
 void SimplePID::pidSetMode(PIDMode mode)
 {
+    if (m_mode == PID_POSITION && mode == PID_DELTA) {
+        GSRLMath::constrain(m_data.feedbackOut, m_param.outputLimit);
+    }
     m_mode = mode;
 }
 
