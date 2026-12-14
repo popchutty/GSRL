@@ -20,8 +20,6 @@
 /* Includes ------------------------------------------------------------------*/
 #include "drv_can.h"
 #include "queue.h"
-#include "task.h"
-#include <string.h>
 
 /* Typedef -----------------------------------------------------------*/
 
@@ -34,14 +32,7 @@ const osMessageQueueAttr_t canRxQueue_attributes = {
 
 /* Variables ---------------------------------------------------------*/
 CAN_Manage_Object_t s_can_manage_objects[2] = {0};   // CAN管理对象
-typedef struct {
-    bool busy;
-    bool starting;
-    uint32_t pendingMailbox;
-} CAN_Stream_State;
-static CAN_Stream_State streamState[2] = {0};
-static StaticQueue_t rxQueueStorage;
-static uint8_t rxQueueBuffer[16U * sizeof(can_rx_message_t)];
+static bool_t is_queue_initialized          = false; // 队列初始化标志
 
 /**
  * @brief CAN管理实例数组
@@ -57,7 +48,7 @@ static CAN_TypeDef *const canInstances[2] = {
 };
 
 /* Function prototypes -----------------------------------------------*/
-static HAL_StatusTypeDef can_all_pass_filter_init(CAN_HandleTypeDef *hcan);
+static void can_all_pass_filter_init(CAN_HandleTypeDef *hcan);
 
 /* User code ---------------------------------------------------------*/
 
@@ -68,9 +59,8 @@ static HAL_StatusTypeDef can_all_pass_filter_init(CAN_HandleTypeDef *hcan);
  */
 static CAN_Manage_Object_t *CAN_Get_Object(CAN_HandleTypeDef *hcan)
 {
-    if (hcan == NULL) return NULL;
     for (int i = 0; i < 2; i++) {
-        if (hcan->Instance != NULL && hcan->Instance == canInstances[i]) {
+        if (hcan->Instance == canInstances[i]) {
             return &s_can_manage_objects[i];
         }
     }
@@ -91,29 +81,18 @@ void CAN_Init(CAN_HandleTypeDef *hcan, CAN_Call_Back rxCallbackFunction)
     can_obj->hcan               = hcan;
     can_obj->rxCallbackFunction = rxCallbackFunction;
 
-    (void)CAN_Start(hcan);
-}
+    // 初始化滤波器
+    can_all_pass_filter_init(hcan);
 
-bool CAN_Parse_Standard_Data_Frame(
-    const can_rx_message_t *message,
-    CAN_Standard_Data_Frame_View *frame)
-{
-    if (frame != NULL) {
-        frame->id = 0U;
-        frame->data = NULL;
-        frame->length = 0U;
+    // 启动CAN
+    HAL_CAN_Start(hcan);
+    HAL_CAN_ActivateNotification(hcan, CAN_IT_RX_FIFO0_MSG_PENDING);
+
+    // 确保队列只初始化一次
+    if (is_queue_initialized == false) {
+        canRxQueueHandle     = osMessageQueueNew(16, sizeof(can_rx_message_t), &canRxQueue_attributes);
+        is_queue_initialized = true;
     }
-    if (message == NULL || frame == NULL ||
-        message->header.IDE != CAN_ID_STD ||
-        message->header.RTR != CAN_RTR_DATA ||
-        message->header.StdId > 0x7FFU ||
-        message->header.DLC > sizeof(message->data)) {
-        return false;
-    }
-    frame->id = message->header.StdId;
-    frame->data = message->data;
-    frame->length = message->header.DLC;
-    return true;
 }
 
 /**
@@ -123,23 +102,9 @@ bool CAN_Parse_Standard_Data_Frame(
  * @param pTxData 发送数据指针
  * @return halsatus
  */
-HAL_StatusTypeDef CAN_Send_Data(CAN_HandleTypeDef *hcan, const CAN_TxHeaderTypeDef *pTxHeader, const uint8_t *pTxData)
+HAL_StatusTypeDef CAN_Send_Data(CAN_HandleTypeDef *hcan, CAN_TxHeaderTypeDef *pTxHeader, uint8_t *pTxData)
 {
-    CAN_Manage_Object_t *object = CAN_Get_Object(hcan);
-    if (!object || !pTxHeader || !pTxData || pTxHeader->DLC > 8U) return HAL_ERROR;
-    CAN_Stream_State *state = &streamState[object - s_can_manage_objects];
-    uint8_t frame[8] = {0};
-    memcpy(frame, pTxData, pTxHeader->DLC);
-    uint32_t mailbox;
-    taskENTER_CRITICAL();
-    HAL_StatusTypeDef result = HAL_BUSY;
-    if (!state->busy && !state->starting && (state->pendingMailbox == 0U ||
-        HAL_CAN_IsTxMessagePending(hcan, state->pendingMailbox) == 0U)) {
-        state->pendingMailbox = 0U;
-        result = HAL_CAN_AddTxMessage(hcan, pTxHeader, frame, &mailbox);
-    }
-    taskEXIT_CRITICAL();
-    return result;
+    return HAL_CAN_AddTxMessage(hcan, pTxHeader, pTxData, NULL);
 }
 
 /**
@@ -148,7 +113,7 @@ HAL_StatusTypeDef CAN_Send_Data(CAN_HandleTypeDef *hcan, const CAN_TxHeaderTypeD
  * @param None
  * @retval None
  */
-static HAL_StatusTypeDef can_all_pass_filter_init(CAN_HandleTypeDef *hcan)
+static void can_all_pass_filter_init(CAN_HandleTypeDef *hcan)
 {
     CAN_FilterTypeDef can_filter_st    = {0}; // 全通过滤器
     can_filter_st.FilterMode           = CAN_FILTERMODE_IDMASK;
@@ -166,116 +131,10 @@ static HAL_StatusTypeDef can_all_pass_filter_init(CAN_HandleTypeDef *hcan)
     } else if (hcan->Instance == CAN2) {
         can_filter_st.FilterBank = 14;
     } else {
-        return HAL_ERROR;
+        return;
     }
 
-    return HAL_CAN_ConfigFilter(hcan, &can_filter_st);
-}
-
-HAL_StatusTypeDef CAN_Start(CAN_HandleTypeDef *hcan)
-{
-    CAN_Manage_Object_t *object = CAN_Get_Object(hcan);
-    if (!object) return HAL_ERROR;
-    CAN_Stream_State *state = &streamState[object - s_can_manage_objects];
-    // Establish the receive queue BEFORE enabling hardware interrupts.
-    taskENTER_CRITICAL();
-    if (state->starting || state->busy) { taskEXIT_CRITICAL(); return HAL_BUSY; }
-    state->starting = true;
-    if (canRxQueueHandle == NULL) {
-        canRxQueueHandle = xQueueCreateStatic(16U, sizeof(can_rx_message_t),
-                                             rxQueueBuffer, &rxQueueStorage);
-    }
-    object->hcan = hcan;
-    taskEXIT_CRITICAL();
-    // HAL_CAN_Start polls hardware with a tick timeout; interrupts must run.
-    HAL_StatusTypeDef result = HAL_OK;
-    if (HAL_CAN_GetState(hcan) != HAL_CAN_STATE_LISTENING) {
-        result = can_all_pass_filter_init(hcan);
-        if (result == HAL_OK) result = HAL_CAN_Start(hcan);
-    }
-    if (result == HAL_OK) {
-        result = HAL_CAN_ActivateNotification(hcan, CAN_IT_RX_FIFO0_MSG_PENDING);
-    }
-    taskENTER_CRITICAL();
-    state->starting = false;
-    taskEXIT_CRITICAL();
-    return result;
-}
-
-HAL_StatusTypeDef CAN_Cancel_Pending_Tx(CAN_HandleTypeDef *hcan, uint32_t timeoutMs)
-{
-    CAN_Manage_Object_t *object = CAN_Get_Object(hcan);
-    if (!object) return HAL_ERROR;
-    CAN_Stream_State *state = &streamState[object - s_can_manage_objects];
-    taskENTER_CRITICAL();
-    if (state->busy || state->starting) { taskEXIT_CRITICAL(); return HAL_BUSY; }
-    state->busy = true;
-    taskEXIT_CRITICAL();
-    HAL_StatusTypeDef result = HAL_OK;
-    if (state->pendingMailbox != 0U) {
-        (void)HAL_CAN_AbortTxRequest(hcan, state->pendingMailbox);
-        const uint32_t start = HAL_GetTick();
-        while (HAL_CAN_IsTxMessagePending(hcan, state->pendingMailbox) != 0U) {
-            if ((HAL_GetTick() - start) >= timeoutMs) { result = HAL_TIMEOUT; break; }
-            vTaskDelay(1U);
-        }
-        if (result == HAL_OK) state->pendingMailbox = 0U;
-    }
-    taskENTER_CRITICAL();
-    state->busy = false;
-    taskEXIT_CRITICAL();
-    return result;
-}
-
-HAL_StatusTypeDef CAN_Send_Data_Wait(CAN_HandleTypeDef *hcan,
-    const CAN_TxHeaderTypeDef *header, const uint8_t *data, uint32_t timeoutMs)
-{
-    CAN_Manage_Object_t *object = CAN_Get_Object(hcan);
-    if (!object || !header || !data || header->DLC > 8U ||
-        (hcan->Instance->IER & CAN_IER_TMEIE) != 0U) return HAL_ERROR;
-    CAN_Stream_State *state = &streamState[object - s_can_manage_objects];
-    taskENTER_CRITICAL();
-    if (state->busy || state->starting) { taskEXIT_CRITICAL(); return HAL_BUSY; }
-    state->busy = true;
-    taskEXIT_CRITICAL();
-
-    const uint32_t start = HAL_GetTick();
-    HAL_StatusTypeDef result = HAL_TIMEOUT;
-    uint8_t frame[8] = {0};
-    memcpy(frame, data, header->DLC);
-    // Drain a previous timeout before admitting another frame. Blocking other
-    // driver senders also prevents reuse of our mailbox before TXOK is sampled.
-    if (state->pendingMailbox != 0U) {
-        (void)HAL_CAN_AbortTxRequest(hcan, state->pendingMailbox);
-    }
-    while (HAL_CAN_IsTxMessagePending(hcan,
-            CAN_TX_MAILBOX0 | CAN_TX_MAILBOX1 | CAN_TX_MAILBOX2) != 0U) {
-        if ((HAL_GetTick() - start) >= timeoutMs) goto done;
-        vTaskDelay(1U);
-    }
-    state->pendingMailbox = 0U;
-    if ((HAL_GetTick() - start) >= timeoutMs) goto done;
-    hcan->Instance->TSR = CAN_TSR_RQCP0 | CAN_TSR_RQCP1 | CAN_TSR_RQCP2;
-    result = HAL_CAN_AddTxMessage(hcan, header, frame, &state->pendingMailbox);
-    if (result != HAL_OK) { state->pendingMailbox = 0U; goto done; }
-    while (HAL_CAN_IsTxMessagePending(hcan, state->pendingMailbox) != 0U) {
-        if ((HAL_GetTick() - start) >= timeoutMs) {
-            (void)HAL_CAN_AbortTxRequest(hcan, state->pendingMailbox);
-            result = HAL_TIMEOUT;
-            goto done;
-        }
-        vTaskDelay(1U);
-    }
-    const uint32_t txOk = state->pendingMailbox == CAN_TX_MAILBOX0 ? CAN_TSR_TXOK0
-                       : state->pendingMailbox == CAN_TX_MAILBOX1 ? CAN_TSR_TXOK1
-                                                                 : CAN_TSR_TXOK2;
-    result = (hcan->Instance->TSR & txOk) != 0U ? HAL_OK : HAL_ERROR;
-    state->pendingMailbox = 0U;
-done:
-    taskENTER_CRITICAL();
-    state->busy = false;
-    taskEXIT_CRITICAL();
-    return result;
+    HAL_CAN_ConfigFilter(hcan, &can_filter_st);
 }
 
 /**
@@ -291,15 +150,13 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
 
         // 1. 使用队列保存接收数据（保持原有功能）
         BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-        if (canRxQueueHandle != NULL) {
-            if (xQueueIsQueueFullFromISR(canRxQueueHandle)) // 队列满,移除最早的数据
-            {
-                can_rx_message_t s_dummy_msg;
-                xQueueReceiveFromISR(canRxQueueHandle, &s_dummy_msg, &xHigherPriorityTaskWoken);
-            }
-            // 写入新数据
-            xQueueSendToBackFromISR(canRxQueueHandle, &s_rx_msg, &xHigherPriorityTaskWoken);
+        if (xQueueIsQueueFullFromISR(canRxQueueHandle)) // 队列满,移除最早的数据
+        {
+            can_rx_message_t s_dummy_msg;
+            xQueueReceiveFromISR(canRxQueueHandle, &s_dummy_msg, &xHigherPriorityTaskWoken);
         }
+        // 写入新数据
+        xQueueSendToBackFromISR(canRxQueueHandle, &s_rx_msg, &xHigherPriorityTaskWoken);
 
         // 2. 调用注册的回调函数（新增功能）
         CAN_Manage_Object_t *can_obj = CAN_Get_Object(hcan);

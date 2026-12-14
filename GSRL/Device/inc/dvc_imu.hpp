@@ -44,6 +44,7 @@ protected:
     Vector3f m_gyroData;      // 陀螺仪数据(校准后传入AHRS)
     Vector3f m_accelData;     // 加速度计数据(校准后传入AHRS)
     Vector3f m_magnetData;    // 磁力计数据(校准后传入AHRS)
+    uint32_t m_solveStartTimestamp; // 本次姿态解算开始时的DWT周期计数
 
 public:
     virtual ~IMU()      = default;
@@ -55,6 +56,7 @@ public:
     const Vector3f &getMotionAccelEarthFrame() const;
     const fp32 *getQuaternion() const;
     const Vector3f &getEulerAngle() const;
+    uint32_t getSolveStartTimestamp() const;
 
 protected:
     IMU(AHRS *ahrs);

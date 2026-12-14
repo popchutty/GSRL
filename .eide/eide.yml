@@ -1,5 +1,5 @@
 version: "4.1"
-name: GMStdRobotLib
+name: SentryGimbal
 type: ARM
 deviceName: STM32F407IGHx
 packDir: .pack/Keil/STM32F4xx_DFP.2.17.1
@@ -166,14 +166,19 @@ virtualFolder:
               folders: []
     - name: Task
       files:
-        - path: Task/src/tsk_test.cpp
+        - path: Task/src/tsk_gimbal.cpp
+        - path: Task/src/tsk_gimbal_ros.cpp
+        - path: Task/src/tsk_imu.cpp
+        - path: Task/src/tsk_isr.cpp
+        - path: Task/src/tsk_microros.cpp
+        - path: Task/src/dvc_vofa.cpp
       folders: []
 dependenceList: []
 outDir: build
 miscInfo:
   uid: 890a0eef8839ded0f93c01c9bc3cf55b
 targets:
-  GMStdRobotLib:
+  SentryGimbal:
     cppPreprocessAttrs:
       defineList:
         - USE_HAL_DRIVER
@@ -192,7 +197,7 @@ targets:
         - CubeMX_BSP/Drivers/CMSIS/Device/ST/STM32F4xx/Include
         - CubeMX_BSP/Drivers/CMSIS/Include
         - .cmsis/include
-        - CubeMX_BSP/MDK-ARM/RTE/_GMStdRobotLib
+        - CubeMX_BSP/MDK-ARM/RTE/_SentryGimbal
         - GSRL/Dependence/CMSIS-DSP/Include
         - GSRL/Dependence/CMSIS-DSP/PrivateInclude
         - GSRL/Driver/inc
@@ -260,7 +265,7 @@ targets:
         address: "0x08000000"
         bin: ""
         elFile: None
-        optionBytes: .eide/gmstdrobotlib.st.option.bytes.ini
+        optionBytes: .eide/sentrygimbal.st.option.bytes.ini
         otherCmds: ""
         proType: SWD
         resetMode: default

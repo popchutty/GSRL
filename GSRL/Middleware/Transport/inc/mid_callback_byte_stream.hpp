@@ -1,21 +1,25 @@
+/**
+ ******************************************************************************
+ * @file           : mid_callback_byte_stream.hpp
+ * @brief          : 将已有的同步读写回调适配为 ByteStream。
+ ******************************************************************************
+ */
+
 #pragma once
 
 #include "mid_byte_stream.hpp"
 
-/** Adapt an existing synchronous byte IO API to ByteStream.
- * Callbacks run in the middleware task. Config is copied; context must outlive
- * this object. Hardware-specific framing remains entirely in the callbacks.
- */
+/** 将同步读写接口适配为字节流。配置按值复制，回调在中间件任务内处理硬件分帧，回调上下文须在适配器使用期间有效。 */
 class CallbackByteStream final : public ByteStream
 {
 public:
     struct Config {
-        void *context = nullptr;
-        size_t (*write)(void *, const uint8_t *, size_t, bool &) = nullptr;
+        void *context                                               = nullptr;
+        size_t (*write)(void *, const uint8_t *, size_t, bool &)    = nullptr;
         size_t (*read)(void *, uint8_t *, size_t, uint32_t, bool &) = nullptr;
-        bool (*init)(void *) = nullptr;
-        bool (*open)(void *) = nullptr;
-        bool (*close)(void *) = nullptr;
+        bool (*init)(void *)                                        = nullptr;
+        bool (*open)(void *)                                        = nullptr;
+        bool (*close)(void *)                                       = nullptr;
     };
 
     explicit CallbackByteStream(const Config &config) : m_config(config) {}
@@ -47,7 +51,10 @@ public:
         error = !m_open || (!buffer && length != 0U);
         if (error || length == 0U) { return 0U; }
         const size_t count = m_config.write(m_config.context, buffer, length, error);
-        if (count > length) { error = true; return 0U; }
+        if (count > length) {
+            error = true;
+            return 0U;
+        }
         return count;
     }
 
@@ -58,7 +65,10 @@ public:
         if (error || length == 0U) { return 0U; }
         const size_t count = m_config.read(
             m_config.context, buffer, length, timeoutMs, error);
-        if (count > length) { error = true; return 0U; }
+        if (count > length) {
+            error = true;
+            return 0U;
+        }
         return count;
     }
 

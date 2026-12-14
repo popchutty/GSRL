@@ -1,31 +1,31 @@
+/**
+ ******************************************************************************
+ * @file           : mid_framed_byte_stream.hpp
+ * @brief          : 按标识符筛选接收帧，并将连续字节拆分为硬件发送帧。
+ ******************************************************************************
+ */
+
 #pragma once
 
 #include "mid_buffered_byte_stream.hpp"
 
-/**
- * Adapt a frame-oriented link to an ordered byte stream.
- *
- * The application maps its hardware frame to a logical frameId/payload pair.
- * This adapter filters receive IDs, concatenates accepted payloads in arrival
- * order, and splits outgoing bytes into frames. It has no dependency on CAN,
- * UART, USB or any hardware frame type.
- */
+/** 将硬件帧映射为标识符和载荷，按标识符过滤后依到达顺序拼接为字节流，发送时再拆分成帧。 */
 class FramedByteStream final : public ByteStream
 {
 public:
     using FrameId = uint32_t;
 
     struct Config {
-        void *context = nullptr;
-        FrameId transmitFrameId = 0U;
-        FrameId receiveFrameId = 0U;
-        size_t maxFramePayload = 0U;
+        void *context                = nullptr;
+        FrameId transmitFrameId      = 0U;
+        FrameId receiveFrameId       = 0U;
+        size_t maxFramePayload       = 0U;
         bool (*writeFrame)(void *, FrameId, const uint8_t *, size_t,
                            uint32_t) = nullptr;
-        uint32_t writeTimeoutMs = 100U;
-        bool (*init)(void *) = nullptr;
-        bool (*open)(void *) = nullptr;
-        bool (*close)(void *) = nullptr;
+        uint32_t writeTimeoutMs      = 100U;
+        bool (*init)(void *)         = nullptr;
+        bool (*open)(void *)         = nullptr;
+        bool (*close)(void *)        = nullptr;
     };
 
     explicit FramedByteStream(const Config &config)
@@ -76,9 +76,7 @@ public:
         return m_bytes.read(buffer, length, timeoutMs, error);
     }
 
-    /** Push one hardware-independent frame from an interrupt callback.
-     * @return true when the frame ID matched and the frame was consumed.
-     */
+    /** 在中断中接收一帧，标识符匹配且载荷已接收时返回真。 */
     bool receiveFrameFromISR(
         FrameId frameId, const uint8_t *payload, size_t payloadLength,
         size_t *accepted = nullptr)
@@ -95,9 +93,7 @@ public:
         return true;
     }
 
-    /** Push one hardware-independent frame from task context.
-     * @return true when the frame ID matched and the frame was consumed.
-     */
+    /** 在任务中接收一帧，标识符匹配且载荷已接收时返回真。 */
     bool receiveFrame(
         FrameId frameId, const uint8_t *payload, size_t payloadLength,
         size_t *accepted = nullptr)
@@ -118,10 +114,10 @@ private:
     static size_t writeBytes(
         void *context, const uint8_t *data, size_t length, bool &error)
     {
-        auto &self = *static_cast<FramedByteStream *>(context);
+        auto &self             = *static_cast<FramedByteStream *>(context);
         const TickType_t start = xTaskGetTickCount();
-        size_t sent = 0U;
-        error = false;
+        size_t sent            = 0U;
+        error                  = false;
         while (sent < length) {
             const uint32_t elapsed = static_cast<uint32_t>(
                 (xTaskGetTickCount() - start) * portTICK_PERIOD_MS);
@@ -150,5 +146,5 @@ private:
     Config m_config;
     BufferedByteStream m_bytes;
     bool m_initialized = false;
-    bool m_open = false;
+    bool m_open        = false;
 };

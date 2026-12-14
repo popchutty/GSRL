@@ -1,7 +1,7 @@
 /**
  ******************************************************************************
  * @file           : mid_byte_stream.hpp
- * @brief          : transport-independent byte stream interface
+ * @brief          : 与传输方式无关的字节流接口
  ******************************************************************************
  */
 #pragma once
@@ -9,18 +9,14 @@
 #include <cstddef>
 #include <cstdint>
 
-/**
- * @brief Bidirectional byte-stream boundary used by middleware.
- * @details Implementations own all framing and hardware-specific conversion.
- *          A read timeout returns zero bytes without setting error.
- */
+/** 中间件双向字节流接口。具体驱动负责分帧及硬件格式转换。读取超时返回零字节，不设置错误标志。 */
 class ByteStream
 {
 public:
     virtual ~ByteStream() = default;
 
-    virtual bool init() = 0;
-    virtual bool open() = 0;
+    virtual bool init()  = 0;
+    virtual bool open()  = 0;
     virtual bool close() = 0;
     virtual size_t write(
         const uint8_t *buffer,

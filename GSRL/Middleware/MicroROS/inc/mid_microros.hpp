@@ -1,7 +1,7 @@
 /**
  ******************************************************************************
  * @file           : mid_microros.hpp
- * @brief          : micro-ROS middleware wrapper
+ * @brief          : micro-ROS 中间件接口
  ******************************************************************************
  * @attention
  *
@@ -52,6 +52,8 @@ public:
     enum QoS : uint8_t {
         QOS_DEFAULT,
         QOS_BEST_EFFORT,
+        /** 发布端使用传感器数据服务质量策略，仅保留最新一条消息。 */
+        QOS_SENSOR_DATA_KEEP_LAST_1,
     };
 
     struct MessageType {
@@ -69,28 +71,21 @@ public:
     };
 
     using SubscriptionCallback = rclc_subscription_callback_with_context_t;
-    using ServiceCallback = rclc_service_callback_with_context_t;
+    using ServiceCallback      = rclc_service_callback_with_context_t;
 
     MicroROS();
+    /** 借用初始字节流；流须比本实例长寿，硬件初始化推迟到 run()。 */
+    explicit MicroROS(ByteStream &stream);
     ~MicroROS();
 
-    /** Task-only synchronous call. run() must execute in a dedicated RTOS task.
-     * Equivalent to bindTransport(); rebinding preserves registered ROS entities.
-     * Stream must remain alive until a successful switch/unbind has returned.
-     */
-    bool init(
+    /** 绑定或切换字节流，只能在任务中同步调用。重新绑定时保留实体注册，旧字节流须保持有效，直到切换或解绑成功。 */
+    bool changeOutput(
         ByteStream &stream,
-        const char *nodeName = "gsrl_node",
+        const char *nodeName      = "gsrl_node",
         const char *nodeNamespace = "",
-        bool transportFraming = true);
+        bool transportFraming     = true);
 
-    bool bindTransport(
-        ByteStream &stream,
-        const char *nodeName = "gsrl_node",
-        const char *nodeNamespace = "",
-        bool transportFraming = true);
-
-    /** Stop IO but keep registrations for the next binding. */
+    /** 停止输入输出，保留实体注册供下次绑定使用。 */
     bool unbindTransport();
 
     /** 注册 Publisher；消息对象由本类初始化并用于后续 publish(message)。 */
@@ -114,7 +109,7 @@ public:
         const MessageType &type,
         SubscriptionCallback callback,
         void *context = nullptr,
-        QoS qos = QOS_DEFAULT)
+        QoS qos       = QOS_DEFAULT)
     {
         return m_worker.invoke([&] {
             return addSubscriptionImpl(
@@ -131,7 +126,7 @@ public:
         const ServiceType &type,
         ServiceCallback callback,
         void *context = nullptr,
-        QoS qos = QOS_DEFAULT)
+        QoS qos       = QOS_DEFAULT)
     {
         return m_worker.invoke([&] {
             return addServiceImpl(
@@ -146,19 +141,35 @@ public:
         return m_worker.invoke([&] { return publishImpl(&message); }, true);
     }
 
-    /** Permanent worker loop. Exactly one active instance is supported by RMW.
-     * Instance and registered message/topic/context storage must outlive the task.
-     * A duplicate run() returns immediately. Never call APIs from interrupts.
-     */
-    void run();
-    /** Clear registrations and unbind, leaving the worker available for reuse. */
+    /** 在一次同步调用中依次发布所有消息。消息须提前注册并保持有效，全部发布成功才返回真。 */
+    template <typename... Messages>
+    bool publishBatch(const Messages &...messages)
+    {
+        static_assert(sizeof...(Messages) > 0U, "Empty publication batch");
+        return m_worker.invoke([&] {
+            bool success = true;
+            ((success = publishImpl(&messages) && success), ...);
+            return success;
+        },
+                               true);
+    }
+
+    /** 在专用任务中维护会话，每轮处理前调用可选的周期函数。底层仅支持一个活动实例，重复启动会直接返回。实例、话题、消息和回调上下文须在任务运行期间保持有效。 */
+    void run(void (*onCycle)() = nullptr);
+    /** 注册发布回调，收到请求后在工作任务内执行。回调可直接发布消息，不能修改实体注册。 */
+    bool setPublishCallback(void (*callback)(void *), void *context = nullptr);
+    /** 从任务请求发布，多次请求会合并，不保存消息样本。 */
+    void requestPublish();
+    /** 从中断请求发布。中断优先级须满足 FreeRTOS 对系统调用的限制。 */
+    void requestPublishFromISR();
+    /** 清除注册并解绑传输，工作任务可继续使用。 */
     bool deinit();
 
     AgentState getAgentState() const;
     bool isConnected() const;
     bool isTimeSynchronized() const;
 
-    MicroROS(const MicroROS &) = delete;
+    MicroROS(const MicroROS &)            = delete;
     MicroROS &operator=(const MicroROS &) = delete;
 
 private:
@@ -166,7 +177,7 @@ private:
     bool bindTransportImpl(ByteStream &stream, const char *nodeName,
                            const char *nodeNamespace, bool transportFraming);
     bool unbindTransportImpl();
-    void deinitImpl();
+    bool deinitImpl();
     void rebuildEntities();
     struct PublisherEntity {
         const char *topic;
@@ -221,10 +232,7 @@ private:
         void *context,
         QoS qos);
     bool publishImpl(const void *message);
-    bool initRuntime(
-        const char *nodeName,
-        const char *nodeNamespace,
-        bool transportFraming);
+    bool initRuntime(bool transportFraming);
     bool initializeTransport();
     bool openTransport();
     bool closeTransport();
@@ -256,11 +264,13 @@ private:
     static uint32_t getTickMs();
 
     MicroROSWorker m_worker;
+    void (*m_publishCallback)(void *) = nullptr;
+    void *m_publishContext            = nullptr;
+    std::atomic<bool> m_publishRequested{false};
+    ByteStream *m_initialStream = nullptr;
     ByteStream *m_stream;
     char m_nameStorage[64]{};
     char m_namespaceStorage[128]{};
-    const char *m_nodeName;
-    const char *m_nodeNamespace;
     rcl_allocator_t m_allocator;
     rclc_support_t m_support;
     rcl_node_t m_node;
@@ -273,6 +283,7 @@ private:
     size_t m_serviceCount;
     std::atomic<AgentState> m_agentState;
     uint32_t m_lastPingTimestamp;
+    uint32_t m_lastTimeSyncTimestamp;
     bool m_initialized;
     bool m_supportInitialized;
     bool m_nodeInitialized;

@@ -86,6 +86,15 @@
 #define BIG_YAW_LIMTED_ERROR 45.0f * MATH_PI / 180
 
 /******************************************************************************
+ *                        上位机目标滤波
+ ******************************************************************************/
+// controlLoop 周期（tsk_gimbal 中 1 tick = 1 ms）
+#define GIMBAL_CONTROL_PERIOD_S         0.001f
+// 视觉 yaw 目标一阶低通时间常数，越大越平滑，瞄准滞后越大
+#define AUTO_TARGET_LPF_TIME_CONSTANT_S 0.020f
+#define AUTO_TARGET_LPF_ALPHA           (GIMBAL_CONTROL_PERIOD_S / (GIMBAL_CONTROL_PERIOD_S + AUTO_TARGET_LPF_TIME_CONSTANT_S))
+
+/******************************************************************************
  *                            电机参数
  ******************************************************************************/
 #define LK_BIG_YAW_MOTOR_ID             1

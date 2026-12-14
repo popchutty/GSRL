@@ -133,6 +133,8 @@ public:
     fp32 m_pitchRealAngle;         // Pitch真实角度
     fp32 m_pitchMotorTargetAngle;  // Pitch电机角度目标
     fp32 m_bigYawSmoothedTarget   = 0.0f;  // 大Yaw一阶跟随目标（成员变量，hilly模式下同步更新）
+    fp32 m_autoYawTargetFiltered     = 0.0f;  // 自动瞄准yaw目标一阶低通状态
+    bool m_autoYawTargetFilterInited = false;
     fp32 m_chassisAcceleration; //底盘加速度
     // 标志位
     std::atomic<bool> m_isInitComplete;
@@ -171,7 +173,7 @@ public:
     void vofaSendingLoop();
     fp32 getSmallYawRealAngle() const { return m_smallYawRealAngle; }
     void receiveGimbalMotorDataFromISR(const can_rx_message_t *rxMessage);
-    void receiveRemoteControlDataFromISR(const uint8_t *rxData);
+    void receiveRemoteControlDataFromISR(const uint8_t *rxData, uint16_t length);
     void receiveChassisDataFromISR(const can_rx_message_t *rxMessage);
     void testSpining();
     void transmitMotorControlData();
@@ -188,6 +190,7 @@ private:
     void chassisControl();
     void setSmallYawTargetAngle(const fp32 targetAngle);
     void setBigYawTargetAngle(const fp32 targetAngle);
+    fp32 filterAutoYawTarget(const fp32 target);
     void setExternalPIDMessageToYawMotors();
     void setExternalPIDMessageToYawMotorsWithDeadSmallYawAndControlBigYawDirectly();
     void setPitchExternalPIDMessageToPitchMotor();

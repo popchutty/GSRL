@@ -39,6 +39,7 @@
  */
 const IMU::Vector3f &IMU::solveAttitude()
 {
+    m_solveStartTimestamp = DWT_GetTimestamp();
     readRawData();
     dataCalibration();
     m_ahrs->update(m_gyroData, m_accelData, m_magnetData);
@@ -104,11 +105,20 @@ const IMU::Vector3f &IMU::getEulerAngle() const
 }
 
 /**
+ * @brief 获取最近一次姿态解算开始时的DWT周期计数
+ */
+uint32_t IMU::getSolveStartTimestamp() const
+{
+    return m_solveStartTimestamp;
+}
+
+/**
  * @brief IMU构造函数
  * @param ahrs 姿态解算算法接口
  */
 IMU::IMU(AHRS *ahrs)
-    : m_ahrs(ahrs), m_gyroRawData(), m_accelRawData(), m_magnetRawData() {}
+    : m_ahrs(ahrs), m_gyroRawData(), m_accelRawData(), m_magnetRawData(),
+      m_solveStartTimestamp(0U) {}
 
 /******************************************************************************
  *                            BMI088类实现

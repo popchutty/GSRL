@@ -4,15 +4,26 @@
 
 #include <cstdint>
 
+// AHRS stores [w, x, y, z]; assign ROS fields by component name.
+template <typename Quaternion>
+inline void gsrlQuaternionToROS(const float *wxyz, Quaternion &message)
+{
+    message.w = wxyz[0];
+    message.x = wxyz[1];
+    message.y = wxyz[2];
+    message.z = wxyz[3];
+}
+
 // The four InfantryContact subscriptions share one complete control snapshot.
-class GimbalROSCommandAdapter {
+class GimbalROSCommandAdapter
+{
 public:
     const GimbalCommandData &target(float pitch, float yaw, uint8_t shootCommand)
     {
         m_command.targetPitch = pitch;
-        m_command.targetYaw = yaw;
-        m_command.found = true;
-        m_command.shoot = shootCommand == 1U;
+        m_command.targetYaw   = yaw;
+        m_command.found       = true;
+        m_command.shoot       = shootCommand == 1U;
         return m_command;
     }
 

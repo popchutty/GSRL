@@ -21,7 +21,7 @@ endif()
 
 # 工程信息
 if(NOT DEFINED PROJECT_NAME OR PROJECT_NAME STREQUAL "")
-    set(CONFIG_PROJECT_NAME "GMStdRobotLib")
+    set(CONFIG_PROJECT_NAME "SentryGimbal")
 else()
     set(CONFIG_PROJECT_NAME ${PROJECT_NAME})
 endif()

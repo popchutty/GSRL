@@ -14,10 +14,7 @@
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "GSRL_ENABLE_MICROROS": "ON",
-                "GSRL_ENABLE_LUDLC": "OFF",
-                "GSRL_CAN_TEST_ROLE": "OFF",
-                "GSRL_LUDLC_TEST_ROLE": "OFF"
+                "GSRL_ENABLE_MICROROS": "ON"
             }
         },
         {

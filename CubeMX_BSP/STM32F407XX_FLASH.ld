@@ -150,32 +150,22 @@ SECTIONS
 
   _siccmram = LOADADDR(.ccmram);
 
-  /* CPU-only ROS message type descriptions and callbacks live in CCM.
-   * Match generated ROSIDL objects only: transport buffers, the FreeRTOS
-   * heap and task stacks must remain in DMA-capable SRAM.
-   * Reset_Handler copies this section from flash before constructors run.
-   */
+  /* CCM-RAM section
+  *
+  * IMPORTANT NOTE!
+  * If initialized variables will be placed in this section,
+  * the startup code needs to be modified to copy the init-values.
+  */
   .ccmram :
   {
     . = ALIGN(4);
     _sccmram = .;       /* create a global symbol at ccmram start */
     *(.ccmram)
     *(.ccmram*)
-    *libmicroros.a:lib*__rosidl*.obj(.data .data.*)
 
     . = ALIGN(4);
     _eccmram = .;       /* create a global symbol at ccmram end */
   } >CCMRAM AT> FLASH
-
-  /* Zero-initialized ROSIDL descriptor state; no flash payload is needed. */
-  .ccmbss (NOLOAD) : ALIGN(4)
-  {
-    _sccmbss = .;
-    *(.ccmbss .ccmbss.*)
-    *libmicroros.a:lib*__rosidl*.obj(.bss .bss.* COMMON)
-    . = ALIGN(4);
-    _eccmbss = .;
-  } >CCMRAM
 
   /* used by the startup to initialize data */
   _sidata = LOADADDR(.data);

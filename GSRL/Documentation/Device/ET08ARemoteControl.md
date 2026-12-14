@@ -1,7 +1,7 @@
 # ET08ARemoteControl 使用说明（天地飞 ET08A / W.BUS）
 
 作者：赵辰硕
-最后更新日期：2026-08-04
+最后更新日期：2026-01-17  
 
 ---
 
@@ -47,28 +47,19 @@
 struct ET08ARawPacket {
 	uint8_t startByte;
 	uint8_t data[22];
-	uint8_t flag;
+	uint8_t auxiliaryByte;
 	uint8_t stopByte;
 } __attribute__((packed));
 ```
 
-W.BUS 的数据格式与 SBUS 相同，因此“一帧长度”为 25 字节。
+因此“一帧长度”为 25 字节。
 
 - `startByte`：期望为 `0x0F`
 - `data[22]`：协议 payload（按 11bit packed 方式编码）
-- `flag`：数字通道、丢帧及安全保护标志
-- `stopByte`：期望为 `0x00`
+- `auxiliaryByte`：通道数据后的附加字节，当前不参与通道解包
+- `stopByte`：掉线判断用；当前实现中当其为 `0x0F` 时认为遥控器掉线
 
-`flag` 的高四位定义如下，低四位不使用：
-
-| 位 | 掩码 | 含义 |
-| --- | --- | --- |
-| bit7 | `0x80` | CH17 数字通道 |
-| bit6 | `0x40` | CH16 数字通道 |
-| bit5 | `0x20` | 帧丢失（Frame lost） |
-| bit4 | `0x10` | 安全保护（Failsafe），置位表示失控保护已激活 |
-
-UART 回调应调用 `receiveRxDataFromISR(Buffer, Length)`。该重载会同时检查帧长度、包头和包尾，只缓存完整有效帧；残帧不会刷新接收时间戳。
+回调将数据和实际长度交给接收基类。基类复制完整的 25 字节帧，控制循环读取独立快照。
 
 ### 3.2 通道解包与数值范围
 
@@ -94,30 +85,22 @@ UART 回调应调用 `receiveRxDataFromISR(Buffer, Length)`。该重载会同时
 
 工程中 UART 接收由 `UART_Init()` 启动（见 [GSRL/Driver/inc/drv_uart.h](../../Driver/inc/drv_uart.h)）。
 
-对于 ET08A，请把 `rxDataLimit` 设为一帧的准确长度 25：
+对于 ET08A，请把 `rxDataLimit` 设为 25：
 
 ```cpp
-UART_Init(&huartX, ET08AITCallback, ET08ARemoteControl::FRAME_SIZE);
+UART_Init(&huartX, ET08AITCallback, 25);
 ```
 
 ### 4.2 在 UART 回调中喂数据
 
-你需要实现一个回调函数（会在 `HAL_UARTEx_RxEventCallback` 里被调用）。强烈建议在回调里做长度校验：
+UART 回调传入缓冲区和本次接收长度。
 
 ```cpp
 extern "C" void ET08AITCallback(uint8_t *Buffer, uint16_t Length)
 {
-	if (Buffer == nullptr) return; // drv_uart 错误回调会传 NULL
-	if (Length != ET08ARemoteControl::FRAME_SIZE ||
-		Buffer[0] != ET08ARemoteControl::START_BYTE ||
-		Buffer[ET08ARemoteControl::FRAME_SIZE - 1] != ET08ARemoteControl::STOP_BYTE) {
-		return;
-	}
 	et08a.receiveRxDataFromISR(Buffer, Length);
 }
 ```
-
-原因：DMA 的 `HAL_UART_RXEVENT_HT`（Half Transfer）事件只收到前半段数据，不能把这类残帧当作完整 W.BUS 帧解析。`drv_uart` 已关闭并防御性忽略 HT 事件，但终端回调仍应校验帧长度、包头和包尾。长度感知重载会再次校验并将有效帧复制到类内缓存，避免 DMA 缓冲区随后被覆盖。
 
 ### 4.3 在控制循环里更新事件并读取数据
 
@@ -151,7 +134,7 @@ ET08ARemoteControl et08a(0.05f);                // 使用默认 Config + 5% 摇�
 ET08ARemoteControl et08a(customConfig, 0.05f);  // 自定义通道映射 + 5% 摇杆死区
 ```
 
-工程示例（见 [Task/src/tsk_test.cpp](../../../Task/src/tsk_test.cpp)）：
+工程示例：
 
 - 推荐用 lambda 生成 `Config`，可读性更好
 
@@ -265,19 +248,17 @@ et08a.setConfig(cfg);
 
 ### 6.4 连接状态（isConnected）
 
-`isConnected()` 内部会调用 `decodeRxData()`，连接判断规则来自当前实现：
+`isConnected()` 读取本次 `updateEvent()` 确认的连接状态。
 
 - 超过 100ms 未收到新数据：判定掉线
-- 长度不是 25、`startByte != 0x0F` 或 `stopByte != 0x00`：该帧会在接收入口被丢弃
-- `flag & 0x10` 非零：Failsafe 已激活，判定失控
-
-`isFrameLost()` 用于读取当前有效帧的 Frame lost 位；单个 Frame lost 标志不会直接判定连接断开。`getDigitalChannel17()`、`getDigitalChannel16()` 和 `isFailsafeActive()` 可读取其余 flag 状态。
+- `startByte != 0x0F`：丢弃该帧，保留上次有效帧的时间戳
+- `stopByte == 0x0F`：判定遥控器掉线（ET08A 特性）
 
 ---
 
 ## 7：典型用法示例（基于工程现有写法）
 
-参考 [Task/src/tsk_test.cpp](../../../Task/src/tsk_test.cpp)，ET08A 的完整接入通常长这样：
+ET08A 的完整接入通常长这样：
 
 ```cpp
 #include "dvc_remotecontrol.hpp"
@@ -291,18 +272,12 @@ ET08ARemoteControl et08a([](){
 
 extern "C" void ET08AITCallback(uint8_t *Buffer, uint16_t Length)
 {
-	if (Buffer == nullptr) return;
-	if (Length != ET08ARemoteControl::FRAME_SIZE ||
-		Buffer[0] != ET08ARemoteControl::START_BYTE ||
-		Buffer[ET08ARemoteControl::FRAME_SIZE - 1] != ET08ARemoteControl::STOP_BYTE) {
-		return;
-	}
 	et08a.receiveRxDataFromISR(Buffer, Length);
 }
 
 void app_init()
 {
-	UART_Init(&huartX, ET08AITCallback, ET08ARemoteControl::FRAME_SIZE);
+	UART_Init(&huartX, ET08AITCallback, 25);
 }
 
 void control_loop_1ms()
@@ -327,14 +302,13 @@ void control_loop_1ms()
 
 ## 8：常见问题与注意事项
 
-1) 为什么回调里要检查长度、包头和包尾？
+1) 接收回调需要提供什么？
 
-- W.BUS 固定为 25 字节。DMA Half Transfer 中断以及串口噪声都可能产生残帧或错位帧，必须同时满足 `Length == 25`、包头 `0x0F`、包尾 `0x00` 才能解析。
-- 应调用带 `Length` 参数的 `receiveRxDataFromISR(Buffer, Length)`；它会做第二层校验。
+- 传入缓冲区和实际字节数。空指针或长度错误的帧会被丢弃。
 
-2) 上电后还未收到有效帧时读取是否安全？
+2) 首帧到达前可以读输入吗？
 
-- 安全。未收到有效帧时 `isConnected()` 返回 `false`，不会解引用空指针。
+- 可以。连接状态为离线，模拟量为零，拨杆状态为错误，事件为无变化。
 
 3) UART 配置怎么设？
 
@@ -344,7 +318,7 @@ void control_loop_1ms()
 4) 事件跳变不准/总是 `NO_CHANGE`？
 
 - 确认每个控制周期只调用一次 `updateEvent()`。
-- 确认你的回调每帧都有喂到 `receiveRxDataFromISR(Buffer, Length)`，且帧长度恒为 25、包头包尾正确。
+- 确认完整帧的回调有喂到 `receiveRxDataFromISR()`，且 Length 为 25。
 
 5) 输出值不到 1.0 是正常的吗？
 

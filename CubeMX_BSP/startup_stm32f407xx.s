@@ -117,19 +117,6 @@ LoopCopyCCMDataInit:
   cmp r0, r1
   bcc CopyCCMDataInit
 
-/* Zero CCM BSS separately; it is outside the SRAM BSS range. */
-  ldr r2, =_sccmbss
-  ldr r4, =_eccmbss
-  movs r3, #0
-  b LoopFillZeroCCMbss
-
-FillZeroCCMbss:
-  str r3, [r2], #4
-
-LoopFillZeroCCMbss:
-  cmp r2, r4
-  bcc FillZeroCCMbss
-
 /* Call static constructors */
     bl __libc_init_array
 /* Call the application's entry point.*/

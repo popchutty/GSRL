@@ -127,7 +127,7 @@ void Gimbal::init()
     DWT_Init();
     CAN_Init(&hcan1, can1RxCallback);                                      
     CAN_Init(&hcan2, can2RxCallback);
-    UART_Init(&huart3, dr16RxCallback, 36);
+    UART_Init(&huart3, dr16RxCallback, 18);
     m_vofa->Init();
     // 初始化IMU
     for (int attempt = 0; attempt < 5; ++attempt) {
@@ -320,10 +320,9 @@ void Gimbal::yawControl()
                 m_command->unsetFound(); // unset the found flag in case of other logic's decision
             } else if (m_command->getFound()) {
                 // if autoaim found, then use autoaim mode
-                m_targetYawAngle = m_command->getTargetGimbalAbsYawAngle();
-                
-                m_targetYawAngle += M_PI;
-                m_targetYawAngle = GSRLMath::normalizeDeltaAngle(m_targetYawAngle);
+                // 视觉帧率下目标为阶跃量，先低通再进外环，避免外环Kd把台阶放大成高频抖动
+                m_targetYawAngle =
+                    filterAutoYawTarget(m_command->getTargetGimbalAbsYawAngle() + M_PI);
                 calculateAllAnglesData();
                 setExternalPIDMessageToYawMotors();
             } else {
@@ -371,6 +370,23 @@ void Gimbal::pitchControl()
 
 fp32 tem_velocity = 0.0f;
 fp32 tem_imu      = 0.0f;
+
+// 视觉yaw目标一阶低通：按最短路径插值，跨越±PI时不会反向绕行
+fp32 Gimbal::filterAutoYawTarget(const fp32 target)
+{
+    const fp32 normalizedTarget = GSRLMath::normalizeDeltaAngle(target);
+    if (!m_autoYawTargetFilterInited) {
+        m_autoYawTargetFiltered     = normalizedTarget;
+        m_autoYawTargetFilterInited = true;
+        return m_autoYawTargetFiltered;
+    }
+    const fp32 delta =
+        GSRLMath::normalizeDeltaAngle(normalizedTarget - m_autoYawTargetFiltered);
+    m_autoYawTargetFiltered =
+        GSRLMath::normalizeDeltaAngle(m_autoYawTargetFiltered + AUTO_TARGET_LPF_ALPHA * delta);
+    return m_autoYawTargetFiltered;
+}
+
 // 云台Yaw外部反馈值闭环控制
 void Gimbal::setExternalPIDMessageToYawMotors()
 {
@@ -820,9 +836,9 @@ void Gimbal::transmitMotorControlData()
     txCycle ^= 1;
 }
 
-void Gimbal::receiveRemoteControlDataFromISR(const uint8_t *rxData)
+void Gimbal::receiveRemoteControlDataFromISR(const uint8_t *rxData, uint16_t length)
 {
-    m_remoteControl.receiveRxDataFromISR(rxData);
+    m_remoteControl.receiveRxDataFromISR(rxData, length);
 }
 
 void Gimbal::receiveGimbalMotorDataFromISR(const can_rx_message_t *rxMessage)

@@ -62,12 +62,72 @@ static USART_TypeDef *const uartInstances[8] = {
  */
 static UART_Manage_Object_t *UART_Get_Object(UART_HandleTypeDef *huart)
 {
+    if (huart == NULL || huart->Instance == NULL) return NULL;
     for (int i = 0; i < 8; i++) {
         if (huart->Instance == uartInstances[i]) {
             return &s_uart_manage_objects[i];
         }
     }
     return NULL;
+}
+
+bool UART_RegisterEvents(UART_HandleTypeDef *huart, const UART_EventCallbacks_t *events, void *context)
+{
+    UART_Manage_Object_t *obj = UART_Get_Object(huart);
+    if (!obj || !events || !context || !events->receive || !events->error || !events->transmitComplete) return false;
+    const uint32_t interruptMask = __get_PRIMASK();
+    __disable_irq();
+    const bool available = obj->huart == NULL && obj->events == NULL &&
+                           HAL_UART_GetState(huart) == HAL_UART_STATE_READY;
+    if (available) {
+        obj->eventContext = context;
+        obj->events = events;
+    }
+    __set_PRIMASK(interruptMask);
+    return available;
+}
+
+void UART_UnregisterEvents(UART_HandleTypeDef *huart, void *context)
+{
+    UART_Manage_Object_t *obj = UART_Get_Object(huart);
+    if (!obj) return;
+    const uint32_t interruptMask = __get_PRIMASK();
+    __disable_irq();
+    if (obj->eventContext == context) {
+        obj->events = NULL;
+        obj->eventContext = NULL;
+    }
+    __set_PRIMASK(interruptMask);
+}
+
+static bool UART_IsEventOwner(UART_HandleTypeDef *huart, const void *context)
+{
+    UART_Manage_Object_t *obj = UART_Get_Object(huart);
+    return context && obj && obj->events && obj->eventContext == context;
+}
+
+bool UART_HasNormalDMA(const UART_HandleTypeDef *huart)
+{
+    return huart && huart->hdmarx && huart->hdmatx &&
+           huart->hdmarx->Init.Mode == DMA_NORMAL && huart->hdmatx->Init.Mode == DMA_NORMAL;
+}
+
+HAL_StatusTypeDef UART_ReceiveDMA(UART_HandleTypeDef *huart, const void *context, uint8_t *buffer, uint16_t size)
+{
+    if (!UART_IsEventOwner(huart, context)) return HAL_BUSY;
+    return HAL_UARTEx_ReceiveToIdle_DMA(huart, buffer, size);
+}
+
+HAL_StatusTypeDef UART_AbortTransmitDMA(UART_HandleTypeDef *huart, const void *context)
+{
+    if (!UART_IsEventOwner(huart, context)) return HAL_BUSY;
+    return HAL_UART_AbortTransmit(huart);
+}
+
+HAL_StatusTypeDef UART_AbortDMA(UART_HandleTypeDef *huart, const void *context)
+{
+    if (!UART_IsEventOwner(huart, context)) return HAL_BUSY;
+    return HAL_UART_Abort(huart);
 }
 
 /**
@@ -79,12 +139,15 @@ static UART_Manage_Object_t *UART_Get_Object(UART_HandleTypeDef *huart)
 void UART_Init(UART_HandleTypeDef *huart, UART_Call_Back rxCallbackFunction, uint16_t rxDataLimit)
 {
     UART_Manage_Object_t *uart_obj = UART_Get_Object(huart);
-    if (uart_obj != NULL) {
+    const uint32_t interruptMask = __get_PRIMASK();
+    __disable_irq();
+    if (uart_obj != NULL && uart_obj->events == NULL) {
         uart_obj->huart              = huart;
         uart_obj->rxDataLimit        = rxDataLimit;
         uart_obj->rxCallbackFunction = rxCallbackFunction;
         HAL_UARTEx_ReceiveToIdle_DMA(huart, uart_obj->rxBuffer, uart_obj->rxDataLimit);
     }
+    __set_PRIMASK(interruptMask);
 }
 
 /**
@@ -94,7 +157,7 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Call_Back rxCallbackFunction, uin
 void UART_Reinit(UART_HandleTypeDef *huart)
 {
     UART_Manage_Object_t *uart_obj = UART_Get_Object(huart);
-    if (uart_obj != NULL) {
+    if (uart_obj != NULL && uart_obj->huart == huart) {
         HAL_UARTEx_ReceiveToIdle_DMA(huart, uart_obj->rxBuffer, uart_obj->rxDataLimit);
     }
 }
@@ -108,7 +171,21 @@ void UART_Reinit(UART_HandleTypeDef *huart)
  */
 HAL_StatusTypeDef UART_Send_Data(UART_HandleTypeDef *huart, uint8_t *pTxData, uint16_t txDataLength)
 {
-    return (HAL_UART_Transmit_DMA(huart, pTxData, txDataLength));
+    return UART_TransmitDMA(huart, NULL, pTxData, txDataLength);
+}
+
+HAL_StatusTypeDef UART_TransmitDMA(UART_HandleTypeDef *huart, const void *context, uint8_t *pTxData, uint16_t txDataLength)
+{
+    if (!huart) return HAL_ERROR;
+    UART_Manage_Object_t *obj = UART_Get_Object(huart);
+    const uint32_t interruptMask = __get_PRIMASK();
+    __disable_irq();
+    HAL_StatusTypeDef status = HAL_BUSY;
+    if (context ? (obj && obj->events && obj->eventContext == context) : (!obj || !obj->events)) {
+        status = HAL_UART_Transmit_DMA(huart, pTxData, txDataLength);
+    }
+    __set_PRIMASK(interruptMask);
+    return status;
 }
 
 /**
@@ -120,7 +197,11 @@ HAL_StatusTypeDef UART_Send_Data(UART_HandleTypeDef *huart, uint8_t *pTxData, ui
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
     UART_Manage_Object_t *uart_obj = UART_Get_Object(huart);
-    if (uart_obj != NULL) {
+    if (uart_obj && uart_obj->events) {
+        uart_obj->events->receive(uart_obj->eventContext, Size, HAL_UARTEx_GetRxEventType(huart) != HAL_UART_RXEVENT_HT);
+        return;
+    }
+    if (uart_obj && uart_obj->huart == huart) {
         if (uart_obj->rxCallbackFunction != NULL) {
             uart_obj->rxCallbackFunction(uart_obj->rxBuffer, Size);
         }
@@ -136,10 +217,20 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
     UART_Manage_Object_t *uart_obj = UART_Get_Object(huart);
-    if (uart_obj != NULL) {
+    if (uart_obj && uart_obj->events) {
+        uart_obj->events->error(uart_obj->eventContext);
+        return;
+    }
+    if (uart_obj && uart_obj->huart == huart) {
         HAL_UARTEx_ReceiveToIdle_DMA(huart, uart_obj->rxBuffer, uart_obj->rxDataLimit);
         if (uart_obj->rxCallbackFunction != NULL) {
             uart_obj->rxCallbackFunction(NULL, 0);
         }
     }
+}
+
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+{
+    UART_Manage_Object_t *obj = UART_Get_Object(huart);
+    if (obj && obj->events) obj->events->transmitComplete(obj->eventContext);
 }

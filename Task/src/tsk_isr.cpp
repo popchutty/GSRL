@@ -27,7 +27,7 @@ extern Gimbal gimbal;
 /* User code -----------------------------------------------------------------*/
 void dr16RxCallback(uint8_t *Buffer, uint16_t Length)
 {
-    gimbal.receiveRemoteControlDataFromISR(Buffer);
+    gimbal.receiveRemoteControlDataFromISR(Buffer, Length);
 }
 
 volatile uint32_t can1_rx_cnt = 0, can2_rx_cnt = 0;

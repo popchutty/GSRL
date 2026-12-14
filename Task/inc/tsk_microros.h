@@ -9,9 +9,25 @@ MicroROS &gsrlMicroROS();
 extern "C" {
 #endif
 void microROS_main(void *argument);
-/** USB CDC ISR hooks; available when GSRL_ENABLE_MICROROS is enabled. */
-void gsrlMicroROSUSBReceive(const uint8_t *buffer, uint32_t length);
-void gsrlMicroROSUSBTransmitComplete(void);
+/** Notify feedback publication after IMU attitude solving (task context only). */
+void gsrlMicroROSIMUUpdated(void);
+/** Gimbal diagnostics for debugger inspection. Durations are RTOS ticks;
+ * counters wrap modulo 2^32 and are cumulative, not per-second rates.
+ */
+typedef struct {
+    uint32_t imuUpdates;
+    uint32_t feedbackAttempts;
+    uint32_t feedbackFailures;
+    uint32_t feedbackLastTicks;
+    uint32_t feedbackMaxTicks;
+    uint32_t slowLastTicks;
+    uint32_t slowMaxTicks;
+    uint32_t usbWrites;
+    uint32_t usbBytes;
+    uint32_t usbWaitMs;
+    uint32_t usbFailures;
+} GSRLMicroROSDiagnostics;
+extern volatile GSRLMicroROSDiagnostics gsrlMicroROSDiagnostics;
 #ifdef __cplusplus
 }
 #endif

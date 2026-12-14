@@ -1,7 +1,7 @@
 /**
  ******************************************************************************
  * @file           : mid_microros.cpp
- * @brief          : micro-ROS middleware wrapper implementation
+ * @brief          : micro-ROS 中间件实现
  ******************************************************************************
  */
 
@@ -9,31 +9,34 @@
 #include "mid_microros.hpp"
 
 #include "mid_microros_allocator.h"
+#include "mid_microros_time_sync.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
 #include <cstring>
 
 #include <rmw_microros/rmw_microros.h>
+#include <rmw/qos_profiles.h>
 
 /* Private constants ---------------------------------------------------------*/
-namespace {
+namespace
+{
 
-constexpr uint32_t AGENT_PING_PERIOD_MS = 1000U;
-constexpr uint32_t AGENT_RETRY_PERIOD_MS = 500U;
-constexpr uint32_t PING_TIMEOUT_MS = 100U;
-constexpr uint8_t PING_ATTEMPTS = 1U;
-constexpr uint32_t EXECUTOR_TIMEOUT_MS = 2U;
-std::atomic<MicroROS *> runtimeOwner{nullptr};
+    constexpr uint32_t AGENT_PING_PERIOD_MS      = 1000U;
+    constexpr uint32_t AGENT_RETRY_PERIOD_MS     = 500U;
+    constexpr uint32_t PING_TIMEOUT_MS           = 100U;
+    constexpr uint8_t PING_ATTEMPTS              = 1U;
+    constexpr uint32_t TIME_SYNC_PERIOD_MS       = 5000U;
+    constexpr uint32_t INITIAL_TIME_SYNC_SAMPLES = 10U;
+    constexpr uint32_t EXECUTOR_TIMEOUT_MS       = 0U;
+    std::atomic<MicroROS *> runtimeOwner{nullptr};
 
-} // namespace
+}
 
 /* Exported functions --------------------------------------------------------*/
 
 MicroROS::MicroROS()
     : m_stream(nullptr),
-      m_nodeName(nullptr),
-      m_nodeNamespace(nullptr),
       m_allocator{},
       m_support{},
       m_node{},
@@ -46,6 +49,7 @@ MicroROS::MicroROS()
       m_serviceCount(0U),
       m_agentState(STOPPED),
       m_lastPingTimestamp(0U),
+      m_lastTimeSyncTimestamp(0U),
       m_initialized(false),
       m_supportInitialized(false),
       m_nodeInitialized(false),
@@ -54,25 +58,23 @@ MicroROS::MicroROS()
 {
 }
 
+MicroROS::MicroROS(ByteStream &stream) : MicroROS()
+{
+    m_initialStream = &stream;
+}
+
 MicroROS::~MicroROS()
 {
-    // A running service has application lifetime; deleting it is not supported.
+    // 运行中的服务须在应用运行期间保持有效。
     configASSERT(!m_worker.attached());
     deinitImpl();
 }
 
-bool MicroROS::init(
+bool MicroROS::changeOutput(
     ByteStream &stream,
     const char *nodeName,
     const char *nodeNamespace,
     bool transportFraming)
-{
-    return bindTransport(stream, nodeName, nodeNamespace, transportFraming);
-}
-
-bool MicroROS::bindTransport(
-    ByteStream &stream, const char *nodeName,
-    const char *nodeNamespace, bool transportFraming)
 {
     return m_worker.invoke([&] {
         return bindTransportImpl(stream, nodeName, nodeNamespace, transportFraming);
@@ -83,7 +85,7 @@ bool MicroROS::bindTransportImpl(
     ByteStream &stream, const char *nodeName,
     const char *nodeNamespace, bool transportFraming)
 {
-    // Reject invalid configuration before disrupting a working link.
+    // 先校验配置，避免错误参数中断现有连接。
     if (!nodeName || !nodeName[0] || !nodeNamespace ||
         std::strlen(nodeName) >= sizeof(m_nameStorage) ||
         std::strlen(nodeNamespace) >= sizeof(m_namespaceStorage)) {
@@ -94,8 +96,8 @@ bool MicroROS::bindTransportImpl(
     std::strcpy(m_namespaceStorage, nodeNamespace);
     m_stream = &stream;
     if (!initializeTransport() ||
-        !initRuntime(m_nameStorage, m_namespaceStorage, transportFraming)) {
-        // Retain a failed-close stream so a subsequent unbind can retry cleanup.
+        !initRuntime(transportFraming)) {
+        // 关闭失败时保留字节流，以便下次解绑时重试。
         if (closeTransport()) { m_stream = nullptr; }
         return false;
     }
@@ -112,7 +114,7 @@ bool MicroROS::unbindTransportImpl()
 {
     destroyEntities();
     m_initialized = false;
-    m_agentState = STOPPED;
+    m_agentState  = STOPPED;
     if (!closeTransport()) { return false; }
     m_stream = nullptr;
     return true;
@@ -122,21 +124,13 @@ void MicroROS::rebuildEntities()
 {
     destroyEntities();
     if (m_initialized) {
-        m_agentState = WAITING;
+        m_agentState        = WAITING;
         m_lastPingTimestamp = getTickMs() - AGENT_RETRY_PERIOD_MS;
     }
 }
 
-bool MicroROS::initRuntime(
-    const char *nodeName,
-    const char *nodeNamespace,
-    bool transportFraming)
+bool MicroROS::initRuntime(bool transportFraming)
 {
-    if ((nodeName == nullptr) || (nodeName[0] == '\0') ||
-        (nodeNamespace == nullptr)) {
-        return false;
-    }
-
     if (rmw_uros_set_custom_transport(
             transportFraming,
             this,
@@ -147,19 +141,17 @@ bool MicroROS::initRuntime(
         return false;
     }
 
-    m_allocator = rcutils_get_zero_initialized_allocator();
-    m_allocator.allocate = gsrl_microros_allocate;
-    m_allocator.deallocate = gsrl_microros_deallocate;
-    m_allocator.reallocate = gsrl_microros_reallocate;
-    m_allocator.zero_allocate = gsrl_microros_zero_allocate;
+    m_allocator               = rcutils_get_zero_initialized_allocator();
+    m_allocator.allocate      = microros_allocate;
+    m_allocator.deallocate    = microros_deallocate;
+    m_allocator.reallocate    = microros_reallocate;
+    m_allocator.zero_allocate = microros_zero_allocate;
     if (!rcutils_set_default_allocator(&m_allocator)) {
         return false;
     }
 
-    m_nodeName = nodeName;
-    m_nodeNamespace = nodeNamespace;
-    m_agentState = WAITING;
-    m_initialized = true;
+    m_agentState    = WAITING;
+    m_initialized   = true;
     return true;
 }
 
@@ -225,10 +217,10 @@ size_t MicroROS::transportWrite(
     size_t length,
     uint8_t *error)
 {
-    MicroROS *microROS = transport == nullptr
-                             ? nullptr
-                             : static_cast<MicroROS *>(transport->args);
-    bool failed = microROS == nullptr;
+    MicroROS *microROS   = transport == nullptr
+                               ? nullptr
+                               : static_cast<MicroROS *>(transport->args);
+    bool failed          = microROS == nullptr;
     const size_t written = failed
                                ? 0U
                                : microROS->writeTransport(buffer, length, failed);
@@ -248,7 +240,7 @@ size_t MicroROS::transportRead(
     MicroROS *microROS = transport == nullptr
                              ? nullptr
                              : static_cast<MicroROS *>(transport->args);
-    bool failed = microROS == nullptr;
+    bool failed        = microROS == nullptr;
     const uint32_t timeout =
         timeoutMs > 0 ? static_cast<uint32_t>(timeoutMs) : 0U;
     const size_t count = failed
@@ -284,7 +276,7 @@ bool MicroROS::addPublisherImpl(
     }
 
     PublisherEntity &publisher = m_publishers[m_publisherCount++];
-    publisher = {topic, message, type, qos, {}, false};
+    publisher                  = {topic, message, type, qos, {}, false};
     rebuildEntities();
     return true;
 }
@@ -297,7 +289,7 @@ bool MicroROS::addSubscriptionImpl(
     void *context,
     QoS qos)
 {
-    if ((topic == nullptr) ||
+    if ((qos == QOS_SENSOR_DATA_KEEP_LAST_1) || (topic == nullptr) ||
         (topic[0] == '\0') || (message == nullptr) || (callback == nullptr) ||
         (type.typeSupport == nullptr) || (type.init == nullptr) ||
         (type.fini == nullptr) ||
@@ -314,7 +306,7 @@ bool MicroROS::addSubscriptionImpl(
     }
 
     SubscriptionEntity &subscription = m_subscriptions[m_subscriptionCount++];
-    subscription = {topic, message, type, callback, context, qos, {}, false};
+    subscription                     = {topic, message, type, callback, context, qos, {}, false};
     rebuildEntities();
     return true;
 }
@@ -328,7 +320,7 @@ bool MicroROS::addServiceImpl(
     void *context,
     QoS qos)
 {
-    if ((service == nullptr) ||
+    if ((qos == QOS_SENSOR_DATA_KEEP_LAST_1) || (service == nullptr) ||
         (service[0] == '\0') || (request == nullptr) || (response == nullptr) ||
         (callback == nullptr) || (type.typeSupport == nullptr) ||
         (type.initRequest == nullptr) || (type.finiRequest == nullptr) ||
@@ -345,7 +337,7 @@ bool MicroROS::addServiceImpl(
     }
 
     ServiceEntity &entity = m_services[m_serviceCount++];
-    entity = {
+    entity                = {
         service, request, response, type, callback, context, qos, {}, false};
     rebuildEntities();
     return true;
@@ -367,8 +359,9 @@ bool MicroROS::publishImpl(const void *message)
 
 bool MicroROS::createEntities()
 {
-    m_support = {};
-    m_node = rcl_get_zero_initialized_node();
+    microros_time_sync_reset();
+    m_support  = {};
+    m_node     = rcl_get_zero_initialized_node();
     m_executor = rclc_executor_get_zero_initialized_executor();
 
     if (rclc_support_init(&m_support, 0, nullptr, &m_allocator) != RCL_RET_OK) {
@@ -376,7 +369,7 @@ bool MicroROS::createEntities()
     }
     m_supportInitialized = true;
     if (rclc_node_init_default(
-            &m_node, m_nodeName, m_nodeNamespace, &m_support) != RCL_RET_OK) {
+            &m_node, m_nameStorage, m_namespaceStorage, &m_support) != RCL_RET_OK) {
         return false;
     }
     m_nodeInitialized = true;
@@ -395,18 +388,28 @@ bool MicroROS::createEntities()
 
     for (size_t i = 0U; i < m_publisherCount; ++i) {
         PublisherEntity &publisher = m_publishers[i];
-        publisher.handle = rcl_get_zero_initialized_publisher();
-        const rcl_ret_t result = publisher.qos == QOS_BEST_EFFORT
-                                     ? rclc_publisher_init_best_effort(
-                                           &publisher.handle,
-                                           &m_node,
-                                           publisher.type.typeSupport,
-                                           publisher.topic)
-                                     : rclc_publisher_init_default(
-                                           &publisher.handle,
-                                           &m_node,
-                                           publisher.type.typeSupport,
-                                           publisher.topic);
+        publisher.handle           = rcl_get_zero_initialized_publisher();
+        auto sensorQoS             = rmw_qos_profile_sensor_data;
+        sensorQoS.history          = RMW_QOS_POLICY_HISTORY_KEEP_LAST;
+        sensorQoS.depth            = 1U;
+        const rcl_ret_t result     = publisher.qos == QOS_SENSOR_DATA_KEEP_LAST_1
+                                         ? rclc_publisher_init(
+                                               &publisher.handle,
+                                               &m_node,
+                                               publisher.type.typeSupport,
+                                               publisher.topic,
+                                               &sensorQoS)
+                                     : publisher.qos == QOS_BEST_EFFORT
+                                         ? rclc_publisher_init_best_effort(
+                                               &publisher.handle,
+                                               &m_node,
+                                               publisher.type.typeSupport,
+                                               publisher.topic)
+                                         : rclc_publisher_init_default(
+                                               &publisher.handle,
+                                               &m_node,
+                                               publisher.type.typeSupport,
+                                               publisher.topic);
         if (result != RCL_RET_OK) {
             return false;
         }
@@ -415,18 +418,18 @@ bool MicroROS::createEntities()
 
     for (size_t i = 0U; i < m_subscriptionCount; ++i) {
         SubscriptionEntity &subscription = m_subscriptions[i];
-        subscription.handle = rcl_get_zero_initialized_subscription();
-        const rcl_ret_t result = subscription.qos == QOS_BEST_EFFORT
-                                     ? rclc_subscription_init_best_effort(
-                                           &subscription.handle,
-                                           &m_node,
-                                           subscription.type.typeSupport,
-                                           subscription.topic)
-                                     : rclc_subscription_init_default(
-                                           &subscription.handle,
-                                           &m_node,
-                                           subscription.type.typeSupport,
-                                           subscription.topic);
+        subscription.handle              = rcl_get_zero_initialized_subscription();
+        const rcl_ret_t result           = subscription.qos == QOS_BEST_EFFORT
+                                               ? rclc_subscription_init_best_effort(
+                                                     &subscription.handle,
+                                                     &m_node,
+                                                     subscription.type.typeSupport,
+                                                     subscription.topic)
+                                               : rclc_subscription_init_default(
+                                                     &subscription.handle,
+                                                     &m_node,
+                                                     subscription.type.typeSupport,
+                                                     subscription.topic);
         if (result != RCL_RET_OK) {
             return false;
         }
@@ -444,7 +447,7 @@ bool MicroROS::createEntities()
 
     for (size_t i = 0U; i < m_serviceCount; ++i) {
         ServiceEntity &service = m_services[i];
-        service.handle = rcl_get_zero_initialized_service();
+        service.handle         = rcl_get_zero_initialized_service();
         const rcl_ret_t result = service.qos == QOS_BEST_EFFORT
                                      ? rclc_service_init_best_effort(
                                            &service.handle,
@@ -471,8 +474,14 @@ bool MicroROS::createEntities()
         }
     }
 
-    m_timeSynchronized =
-        rmw_uros_sync_session(static_cast<int>(PING_TIMEOUT_MS)) == RMW_RET_OK;
+    bool synchronized = false;
+    for (uint32_t i = 0U; i < INITIAL_TIME_SYNC_SAMPLES; ++i) {
+        if (rmw_uros_sync_session(static_cast<int>(PING_TIMEOUT_MS)) == RMW_RET_OK) {
+            synchronized = true;
+        }
+    }
+    m_timeSynchronized      = synchronized;
+    m_lastTimeSyncTimestamp = getTickMs();
     return true;
 }
 
@@ -524,7 +533,9 @@ void MicroROS::destroyEntities()
         (void)rclc_support_fini(&m_support);
         m_supportInitialized = false;
     }
-    m_timeSynchronized = false;
+    m_timeSynchronized      = false;
+    m_lastTimeSyncTimestamp = 0U;
+    if (runtimeOwner.load() == this) { microros_time_sync_reset(); }
 }
 
 void MicroROS::destroyMessages()
@@ -542,9 +553,9 @@ void MicroROS::destroyMessages()
         PublisherEntity &publisher = m_publishers[i - 1U];
         publisher.type.fini(publisher.message);
     }
-    m_serviceCount = 0U;
+    m_serviceCount      = 0U;
     m_subscriptionCount = 0U;
-    m_publisherCount = 0U;
+    m_publisherCount    = 0U;
 }
 
 uint32_t MicroROS::getTickMs()
@@ -575,10 +586,10 @@ void MicroROS::spinOnce()
         case AVAILABLE:
             if (createEntities()) {
                 m_lastPingTimestamp = getTickMs();
-                m_agentState = CONNECTED;
+                m_agentState        = CONNECTED;
             } else {
                 destroyEntities();
-                m_agentState = WAITING;
+                m_agentState        = WAITING;
                 m_lastPingTimestamp = getTickMs();
             }
             break;
@@ -591,8 +602,10 @@ void MicroROS::spinOnce()
                     break;
                 }
             }
-            const uint32_t now = getTickMs();
-            if ((now - m_lastPingTimestamp) >= AGENT_PING_PERIOD_MS) {
+            uint32_t now = getTickMs();
+            if ((now - m_lastTimeSyncTimestamp) < TIME_SYNC_PERIOD_MS &&
+                !microros_time_sync_pending() &&
+                (now - m_lastPingTimestamp) >= AGENT_PING_PERIOD_MS) {
                 if (rmw_uros_ping_agent(PING_TIMEOUT_MS, PING_ATTEMPTS) !=
                     RMW_RET_OK) {
                     m_agentState = DISCONNECTED;
@@ -609,39 +622,72 @@ void MicroROS::spinOnce()
     }
 }
 
-void MicroROS::run()
+void MicroROS::run(void (*onCycle)())
 {
     MicroROS *expected = nullptr;
-    // rmw_uros_set_custom_transport and the default allocator are global.
+    // 自定义传输和默认分配器均由底层库全局共享。
     if (!runtimeOwner.compare_exchange_strong(expected, this)) { return; }
+    if (m_initialStream != nullptr) {
+        while (!bindTransportImpl(*m_initialStream, "gsrl_node", "", true)) {
+            vTaskDelay(pdMS_TO_TICKS(AGENT_RETRY_PERIOD_MS));
+        }
+    }
     if (!m_worker.attach()) { return; }
     while (true) {
-        m_worker.processOne(m_initialized ? 1U : portMAX_DELAY);
+        if (onCycle != nullptr) { m_worker.runCycle(onCycle); }
+        m_worker.processOne(m_initialized ? 1U : (onCycle ? pdMS_TO_TICKS(100U) : portMAX_DELAY));
         spinOnce();
-        // Yield even when producers keep the command queue nonempty.
-        vTaskDelay(1U);
+        if (m_publishRequested.exchange(false) && isConnected() && m_publishCallback != nullptr) {
+            m_publishCallback(m_publishContext);
+        }
+        if (isConnected() && !microros_time_sync_pending() &&
+            (getTickMs() - m_lastTimeSyncTimestamp) >= TIME_SYNC_PERIOD_MS) {
+            m_lastTimeSyncTimestamp = getTickMs();
+            (void)microros_time_sync_start(static_cast<int>(PING_TIMEOUT_MS));
+        }
+        // 等待同步响应期间仍可发布，每轮发布后只执行一段拟合。
+        if (microros_time_sync_poll(!m_executorInitialized) == GSRL_TIME_SYNC_SUCCEEDED && isConnected()) {
+            m_timeSynchronized  = true;
+            m_lastPingTimestamp = getTickMs();
+        }
     }
 }
 
 bool MicroROS::deinit()
 {
+    return m_worker.invoke([&] { return deinitImpl(); });
+}
+
+bool MicroROS::setPublishCallback(void (*callback)(void *), void *context)
+{
     return m_worker.invoke([&] {
-        if (!unbindTransportImpl()) { return false; }
-        deinitImpl();
+        m_publishCallback  = callback;
+        m_publishContext   = context;
+        m_publishRequested = false;
         return true;
     });
 }
 
-void MicroROS::deinitImpl()
+void MicroROS::requestPublish()
 {
-    destroyEntities();
+    m_publishRequested = true;
+    m_worker.wake();
+}
+
+void MicroROS::requestPublishFromISR()
+{
+    m_publishRequested = true;
+    m_worker.wakeFromISR();
+}
+
+bool MicroROS::deinitImpl()
+{
+    if (!unbindTransportImpl()) { return false; }
+    m_publishCallback  = nullptr;
+    m_publishContext   = nullptr;
+    m_publishRequested = false;
     destroyMessages();
-    (void)closeTransport();
-    m_stream = nullptr;
-    m_nodeName = nullptr;
-    m_nodeNamespace = nullptr;
-    m_agentState = STOPPED;
-    m_initialized = false;
+    return true;
 }
 
 MicroROS::AgentState MicroROS::getAgentState() const

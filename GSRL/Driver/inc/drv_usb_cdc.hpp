@@ -1,7 +1,7 @@
 /**
  ******************************************************************************
  * @file           : drv_usb_cdc.hpp
- * @brief          : USB CDC byte stream driver
+ * @brief          : USB CDC 字节流适配器
  ******************************************************************************
  * @attention
  *
@@ -16,12 +16,14 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "mid_byte_stream.hpp"
+#include "FreeRTOS.h"
+#include "semphr.h"
 
 #include <cstddef>
 #include <cstdint>
 
 /* Exported types ------------------------------------------------------------*/
-class USBCDCDriver final : public ByteStream
+class USBCDCByteStream final : public ByteStream
 {
 public:
     enum Status : uint8_t {
@@ -37,18 +39,18 @@ public:
         bool (*transmit)(
             const uint8_t *buffer,
             size_t length,
-            void *context) = nullptr;
-        uint32_t (*millis)(void *context) = nullptr;
+            void *context)                                  = nullptr;
+        uint32_t (*millis)(void *context)                   = nullptr;
         void (*delay)(uint32_t milliseconds, void *context) = nullptr;
-        void *context = nullptr;
-        uint32_t writeTimeoutMs = 100U;
+        void *context                                       = nullptr;
+        uint32_t writeTimeoutMs                             = 100U;
     };
 
     /** 使用当前工程 CubeMX USB CDC 和 FreeRTOS 默认实现。 */
-    USBCDCDriver();
+    USBCDCByteStream();
 
     /** 使用自定义 USB BSP 操作。 */
-    explicit USBCDCDriver(const Config &config);
+    explicit USBCDCByteStream(const Config &config);
 
     bool init() override;
     bool open() override;
@@ -66,9 +68,16 @@ public:
     size_t receiveFromISR(const uint8_t *buffer, size_t length);
     void transmitCompleteFromISR();
     Status getLastStatus() const;
+    struct Statistics {
+        uint32_t writes;
+        uint32_t bytes;
+        uint32_t waitMs;
+        uint32_t failures;
+    };
+    const volatile Statistics &statistics() const { return m_statistics; }
 
 private:
-    static constexpr size_t RX_BUFFER_SIZE = 2048U;
+    static constexpr size_t RX_BUFFER_SIZE             = 2048U;
     static constexpr uint32_t DEFAULT_WRITE_TIMEOUT_MS = 100U;
 
     static bool defaultTransmit(
@@ -89,4 +98,7 @@ private:
     Status m_lastStatus;
     bool m_useDefaultBSP;
     bool m_initialized;
+    StaticSemaphore_t m_txSemaphoreStorage{};
+    SemaphoreHandle_t m_txSemaphore = nullptr;
+    volatile Statistics m_statistics{};
 };
