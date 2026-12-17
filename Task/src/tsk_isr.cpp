@@ -12,6 +12,7 @@
  */
 /* Includes ------------------------------------------------------------------*/
 #include "tsk_isr.hpp"
+#include "tsk_microros.h"
 
 /* Typedef -------------------------------------------------------------------*/
 
@@ -53,7 +54,9 @@ void can1RxCallback(can_rx_message_t *pRxMsg)
         if (!known) dbg_lk141_unknown_cmd = c;
     }
 
-    gimbal.receiveGimbalMotorDataFromISR(pRxMsg);
+    if (gimbal.receiveGimbalMotorDataFromISR(pRxMsg)) {
+        gsrlMicroROSEncoderUpdated();
+    }
 }
 
 void can2RxCallback(can_rx_message_t *pRxMsg)       

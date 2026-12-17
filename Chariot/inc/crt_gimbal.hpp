@@ -21,6 +21,8 @@
 #include "dvc_motor.hpp"
 #include "para_gimbal.hpp"
 #include "gimbal_command.hpp"
+#include "gimbal_feedforward.hpp"
+#include "gimbal_ros_command.hpp"
 #include "std_typedef.h"
 #include "dvc_vofa.hpp"
 #include <atomic>
@@ -90,6 +92,25 @@ public:
         SHOOT_STOP,         // 停止（闭环锁 0 速）
         SHOOT_FIRING        // 发射（闭环目标速度）
     };
+    // 发射模式
+    enum ShootingMode : uint8_t {
+        SHOOTING_BURST = 0, // 连续单发模式
+        SHOOTING_SINGLE     // 单发模式
+    };
+    // 单发零点校准状态
+    enum SingleCalibState : uint8_t {
+        SINGLE_CALIB_IDLE = 0,  // 未校准
+        SINGLE_CALIB_REVERSING, // 校准中（反向旋转）
+        SINGLE_CALIB_DONE       // 校准完成
+    };
+    // 云台编码器（yaw/pitch）单帧采样
+    struct EncoderSample {
+        fp32 yawPosition;   // rad
+        fp32 yawVelocity;   // rad/s
+        fp32 pitchPosition; // rad
+        fp32 pitchVelocity; // rad/s
+        uint32_t cycles;    // 本帧解析时刻的DWT计数，0表示尚未收到编码器数据
+    };
 
 public:
     // 电机
@@ -102,8 +123,17 @@ public:
     MotorM3508 *m_frictionRightMotor;
     // IMU
     IMU *imu;
-    // Latest command delivered by micro-ROS.
+    // Latest chassis command delivered by micro-ROS.
     GimbalCommandState *m_command;
+    // 视觉自瞄指令快照
+    GimbalROSCommand m_rosCommand;
+    GimbalAutoAimData m_autoAim;
+    GimbalFF::GainState m_feedforwardGains;
+    GimbalFF::Gains m_appliedGains;
+    GimbalFF::ControllerState m_yawFF;
+    GimbalFF::ControllerState m_pitchFF;
+    uint8_t m_visionMode      = 0U;
+    uint8_t m_visionShootMode = 0U;
     GimbalMode m_gimbalMode;
     DR16RemoteControl m_remoteControl;// 遥控器
     ChassisMode m_chassisMode;
@@ -143,6 +173,47 @@ public:
     //--------------------------------发射系统--------------------------------
     bool m_frictionState = false; // false: 停止 true: 启动
     bool m_isFiring = false;
+    ShootingMode m_shootingMode = SHOOTING_BURST;
+    // 连续单发：请求为电平时逐发步进，位置单位为电机圈数
+    bool m_burstPositionValid = false;
+    bool m_rammerStepActive = false;
+    fp32 m_burstShotIntervalElapsed = 0.0f;
+    fp32 m_burstTargetRevolutions = 0.0f;
+    // 单发模式相关量
+    SingleCalibState m_singleCalibState = SINGLE_CALIB_IDLE;
+    fp32 m_singleShotTargetRevolutions = 0.0f;
+    bool m_lastShootRequest = false;
+    bool m_singleCalibStallTimerActive = false;
+    uint32_t m_singleCalibStallTimestamp = 0U;
+    uint8_t m_singleStuckState = 0U;
+    uint32_t m_singleStuckTimestamp = 0U;
+    fp32 m_singleStuckPosition = 0.0f;
+    fp32 m_singleShotIntervalElapsed = 0.0f;
+    bool m_singleRegridPending = false;
+    // 拨弹轮串级角度PID（单发/连续单发）
+    SimplePID::PIDParam m_rammerSpeedPIDParam = {
+        RAMMER_INNER_KP,
+        RAMMER_INNER_KI,
+        RAMMER_INNER_KD,
+        RAMMER_INNER_OUT_LIMIT,
+        RAMMER_INNER_IOUT_LIMIT};
+    SimplePID m_rammerSpeedPID{SimplePID::PID_POSITION, m_rammerSpeedPIDParam};
+    CascadePID::PIDParam m_rammerAngleOuterParam = {
+        RAMMER_OUTER_KP,
+        RAMMER_OUTER_KI,
+        RAMMER_OUTER_KD,
+        RAMMER_OUTER_OUT_LIMIT,
+        RAMMER_OUTER_IOUT_LIMIT};
+    CascadePID::PIDParam m_rammerAngleInnerParam = {
+        RAMMER_INNER_KP,
+        RAMMER_INNER_KI,
+        RAMMER_INNER_KD,
+        RAMMER_INNER_OUT_LIMIT,
+        RAMMER_INNER_IOUT_LIMIT};
+    CascadePID m_rammerAnglePID{m_rammerAngleOuterParam, m_rammerAngleInnerParam};
+    uint32_t m_lastLoopTimestamp = 0U;
+    fp32 m_loopDeltaTime         = 0.0f;
+    uint32_t m_encoderSampleCycles = 0U;
     //--------------------------------调试--------------------------------
     bool isUsingDebugging = false;
     fp32 m_frequency = 0.1;
@@ -172,9 +243,16 @@ public:
     void imuGetYawAngleLoop();
     void vofaSendingLoop();
     fp32 getSmallYawRealAngle() const { return m_smallYawRealAngle; }
-    void receiveGimbalMotorDataFromISR(const can_rx_message_t *rxMessage);
+    bool isInitComplete() const { return m_isInitComplete.load(); }
+    // 返回true表示本帧来自云台编码器（小yaw/大yaw/pitch）
+    bool receiveGimbalMotorDataFromISR(const can_rx_message_t *rxMessage);
     void receiveRemoteControlDataFromISR(const uint8_t *rxData, uint16_t length);
     void receiveChassisDataFromISR(const can_rx_message_t *rxMessage);
+    void receiveAutoAimCommand(const GimbalAutoAimData &command);
+    void setFeedforwardGains(const GimbalFF::Gains &gains, uint32_t requestId);
+    GimbalFF::GainState getFeedforwardGains() const;
+    bool getEncoderSample(EncoderSample &sample) const;
+    fp32 getBulletSpeed() const;
     void testSpining();
     void transmitMotorControlData();
     void transmitSmallYawMotorControlData();
@@ -217,6 +295,13 @@ private:
     //--------------------------------发射系统--------------------------------
     void shootPlan();
     void shootControl();
+    void switchToShootingMode(ShootingMode mode);
+    bool rammerCalibrate();
+    void burstRammerControl();
+    void singleShotRammerControl();
+    void rammerStuckDetect(fp32 target);
+    void rammerStuckRevert();
+    fp32 rammerRegridTarget(fp32 current);
     inline fp32 rcStickDeadZoneFilter(const fp32 &rcStickValue);
     void rammerStuckControl();
 };

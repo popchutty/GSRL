@@ -14,19 +14,10 @@ inline void gsrlQuaternionToROS(const float *wxyz, Quaternion &message)
     message.z = wxyz[3];
 }
 
-// The four InfantryContact subscriptions share one complete control snapshot.
+// 底盘控制话题共享同一份完整控制快照；自瞄指令由 GimbalROSCommand 独立管理。
 class GimbalROSCommandAdapter
 {
 public:
-    const GimbalCommandData &target(float pitch, float yaw, uint8_t shootCommand)
-    {
-        m_command.targetPitch = pitch;
-        m_command.targetYaw   = yaw;
-        m_command.found       = true;
-        m_command.shoot       = shootCommand == 1U;
-        return m_command;
-    }
-
     const GimbalCommandData &velocity(const double linear[3],
                                       const double angular[3])
     {

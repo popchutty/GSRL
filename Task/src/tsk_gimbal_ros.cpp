@@ -2,7 +2,9 @@
 #include "drv_misc.h"
 #include "drv_usb_cdc.hpp"
 #include "gimbal_command.hpp"
+#include "gimbal_feedforward.hpp"
 #include "gimbal_ros_adapter.hpp"
+#include "gimbal_ros_command.hpp"
 #include "mid_microros.hpp"
 #include "mid_microros_time_sync.h"
 #include "tsk_microros.h"
@@ -11,6 +13,8 @@
 #include <gary_msgs/msg/field_events.h>
 #include <gary_msgs/msg/game_result.h>
 #include <gary_msgs/msg/game_status.h>
+#include <gary_msgs/msg/gimbal_feedforward_config.h>
+#include <gary_msgs/msg/gimbal_feedforward_status.h>
 #include <gary_msgs/msg/robot_buff.h>
 #include <gary_msgs/msg/robot_hp.h>
 #include <gary_msgs/msg/robot_position.h>
@@ -26,6 +30,8 @@
 #include <std_msgs/msg/int8.h>
 #include <tf2_msgs/msg/tf_message.h>
 
+#include <atomic>
+
 extern Gimbal gimbal;
 extern GimbalCommandState gimbalCommand;
 extern BMI088 imu;
@@ -36,18 +42,23 @@ namespace
 {
     USBCDCByteStream usbStream;
     GimbalROSCommandAdapter commandAdapter;
-    TickType_t lastShoot   = 0U;
-    TickType_t lastReferee = 0U;
+    TickType_t lastShoot      = 0U;
+    TickType_t lastReferee    = 0U;
+    TickType_t lastGainStatus = 0U;
+    constexpr size_t JOINT_COUNT = 2U;
+    // 发布请求来源，避免编码器帧拉高IMU反馈的发布频率
+    std::atomic<bool> imuPublishPending{false};
+    std::atomic<bool> encoderPublishPending{false};
 
     gary_msgs__msg__AutoAIM targetMessage{};
+    gary_msgs__msg__GimbalFeedforwardConfig gainsMessage{};
+    gary_msgs__msg__GimbalFeedforwardStatus gainsStatus{};
     geometry_msgs__msg__Twist velocityMessage{};
     std_msgs__msg__Bool hillyMessage{};
     std_msgs__msg__Int8 strategyMessage{};
 
-    gary_msgs__msg__AutoAIM statusMessage{};
     geometry_msgs__msg__QuaternionStamped quaternionMessage{};
     sensor_msgs__msg__JointState jointMessage{};
-    sensor_msgs__msg__JointState bigYawJointMessage{};
     gary_msgs__msg__ShootData shootMessage{};
     gary_msgs__msg__RobotStatus robotStatusMessage{};
     gary_msgs__msg__RobotHP robotHpMessage{};
@@ -65,9 +76,30 @@ namespace
 
     void targetReceived(const void *message, void *)
     {
-        const auto &source = *static_cast<const gary_msgs__msg__AutoAIM *>(message);
-        commandAdapter.target(source.pitch, source.yaw, source.shoot_command);
+        const auto &target = *static_cast<const gary_msgs__msg__AutoAIM *>(message);
+        GimbalAutoAimData command;
+        // ROS的pitch方向与本工程内部约定相反
+        command.pitch              = -target.pitch;
+        command.pitch_velocity     = -target.pitch_velocity;
+        command.pitch_acceleration = -target.pitch_acceleration;
+        command.yaw                = target.yaw;
+        command.yaw_velocity       = target.yaw_velocity;
+        command.yaw_acceleration   = target.yaw_acceleration;
+        command.found = target.target_id != gary_msgs__msg__AutoAIM__TARGET_ID0_NONE;
+        // 开火只看 shoot_command，不依赖 target_id
+        command.shoot = target.shoot_command == gary_msgs__msg__AutoAIM__ALLOW_SHOOT;
+        command.mode  = target.vision_mode;
+        command.shoot_mode = target.shoot_mode;
+        gimbal.receiveAutoAimCommand(command);
+        // 与旧协议一致：自瞄消息同时刷新包含 /use_hilly_pose、/strategy_mode 的控制快照
         sendCommand();
+    }
+
+    void gainsReceived(const void *message, void *)
+    {
+        const auto &gains = *static_cast<const gary_msgs__msg__GimbalFeedforwardConfig *>(message);
+        gimbal.setFeedforwardGains({gains.yaw_kv, gains.yaw_ka, gains.pitch_kv, gains.pitch_ka},
+                                   gains.request_id);
     }
 
     void velocityReceived(const void *message, void *)
@@ -82,6 +114,7 @@ namespace
     void hillyReceived(const void *message, void *)
     {
         commandAdapter.hilly(static_cast<const std_msgs__msg__Bool *>(message)->data);
+        sendCommand();
     }
 
     void strategyReceived(const void *message, void *)
@@ -129,94 +162,135 @@ namespace
                           const char *frame)
     {
         return rosidl_runtime_c__String__assign(&message.header.frame_id, frame) &&
-               rosidl_runtime_c__String__Sequence__init(&message.name, 2U) &&
+               rosidl_runtime_c__String__Sequence__init(&message.name, JOINT_COUNT) &&
                rosidl_runtime_c__String__assign(&message.name.data[0], "yaw_joint") &&
                rosidl_runtime_c__String__assign(&message.name.data[1], "pitch_joint") &&
-               rosidl_runtime_c__float64__Sequence__init(&message.position, 2U);
+               rosidl_runtime_c__float64__Sequence__init(&message.position, JOINT_COUNT) &&
+               rosidl_runtime_c__float64__Sequence__init(&message.velocity, JOINT_COUNT);
     }
 
-    bool updateFeedback()
+    void publishGainStatus(MicroROS &ros)
     {
-        uint32_t solveStartTimestamp = 0U;
-        taskENTER_CRITICAL();
-        const bool ready                                 = gimbal.m_isInitComplete;
-        robotStatusMessage.remain_hp                     = g_referee.currentHP;
-        robotStatusMessage.shooter_17mm_id1_cooling_rate = g_referee.availableHeat;
-        gameStatusMessage.game_progress                  = g_referee.gameProgress;
-        gameStatusMessage.stage_remain_time              = g_referee.stageRemainTime;
-        shootMessage.bullet_speed                        = g_referee.bulletInitialSpeed;
-        if (ready) {
-            const auto &euler      = imu.getEulerAngle();
-            const auto *quaternion = imu.getQuaternion();
-            const float yaw        = gimbal.getSmallYawRealAngle();
-            solveStartTimestamp    = imu.getSolveStartTimestamp();
-            statusMessage.pitch    = euler.y;
-            statusMessage.yaw      = yaw;
-            gsrlQuaternionToROS(quaternion, quaternionMessage.quaternion);
-            jointMessage.position.data[0]       = yaw;
-            jointMessage.position.data[1]       = -euler.y;
-            bigYawJointMessage.position.data[0] = gimbal.m_bigYawRealAngle;
-            bigYawJointMessage.position.data[1] = -euler.y;
+        const TickType_t now = xTaskGetTickCount();
+        if (static_cast<TickType_t>(now - lastGainStatus) < pdMS_TO_TICKS(100U)) {
+            return;
         }
+        lastGainStatus = now;
+        const auto gains = gimbal.getFeedforwardGains();
+        gainsStatus.request_id        = gains.request_id;
+        gainsStatus.revision          = gains.revision;
+        gainsStatus.accepted          = gains.accepted;
+        gainsStatus.yaw_kv            = gains.requested.yaw_kv;
+        gainsStatus.yaw_ka            = gains.requested.yaw_ka;
+        gainsStatus.pitch_kv          = gains.requested.pitch_kv;
+        gainsStatus.pitch_ka          = gains.requested.pitch_ka;
+        gainsStatus.applied_yaw_kv    = gains.applied.yaw_kv;
+        gainsStatus.applied_yaw_ka    = gains.applied.yaw_ka;
+        gainsStatus.applied_pitch_kv  = gains.applied.pitch_kv;
+        gainsStatus.applied_pitch_ka  = gains.applied.pitch_ka;
+        (void)ros.publish(gainsStatus);
+    }
+
+    void publishImuFeedback(MicroROS &ros)
+    {
+        // 在串口发送阻塞前取一份相干快照
+        taskENTER_CRITICAL();
+        const uint32_t sampleCycles = imu.getSolveStartTimestamp();
+        gsrlQuaternionToROS(imu.getQuaternion(), quaternionMessage.quaternion);
+        shootMessage.bullet_speed = gimbal.getBulletSpeed();
         taskEXIT_CRITICAL();
-        const int64_t solveStartNanoseconds = epochAtCycle(solveStartTimestamp);
-        stamp(quaternionMessage.header, solveStartNanoseconds);
-        jointMessage.header.stamp       = quaternionMessage.header.stamp;
-        bigYawJointMessage.header.stamp = quaternionMessage.header.stamp;
-        return ready;
+        stamp(quaternionMessage.header, epochAtCycle(sampleCycles));
+
+        const TickType_t start   = xTaskGetTickCount();
+        const bool sent          = ros.publish(quaternionMessage);
+        const TickType_t elapsed = xTaskGetTickCount() - start;
+        ++gsrlMicroROSDiagnostics.feedbackAttempts;
+        if (!sent) {
+            ++gsrlMicroROSDiagnostics.feedbackFailures;
+        }
+        gsrlMicroROSDiagnostics.feedbackLastTicks = elapsed;
+        if (elapsed > gsrlMicroROSDiagnostics.feedbackMaxTicks) {
+            gsrlMicroROSDiagnostics.feedbackMaxTicks = elapsed;
+        }
+
+        publishGainStatus(ros);
+        const TickType_t now = xTaskGetTickCount();
+        if (static_cast<TickType_t>(now - lastShoot) >= pdMS_TO_TICKS(20U)) {
+            lastShoot = now;
+            stamp(shootMessage.header);
+            (void)ros.publish(shootMessage);
+        }
+    }
+
+    void publishJointState()
+    {
+        if ((jointMessage.position.size != JOINT_COUNT) ||
+            (jointMessage.velocity.size != JOINT_COUNT)) {
+            return;
+        }
+        Gimbal::EncoderSample sample{};
+        if (!gimbal.getEncoderSample(sample)) {
+            return;
+        }
+        jointMessage.position.data[0] = sample.yawPosition;
+        jointMessage.position.data[1] = sample.pitchPosition;
+        jointMessage.velocity.data[0] = sample.yawVelocity;
+        jointMessage.velocity.data[1] = sample.pitchVelocity;
+        stamp(jointMessage.header, sample.cycles != 0U ? epochAtCycle(sample.cycles) : 0);
+        (void)gsrlMicroROS().publish(jointMessage);
     }
 
     void publishFeedback(void *)
     {
-        auto &ros = gsrlMicroROS();
-        if (ros.isConnected() && ros.isTimeSynchronized()) {
-            const bool ready = updateFeedback();
-            if (ready) {
-                const TickType_t start   = xTaskGetTickCount();
-                const bool sent          = ros.publish(quaternionMessage);
-                const TickType_t elapsed = xTaskGetTickCount() - start;
-                ++gsrlMicroROSDiagnostics.feedbackAttempts;
-                if (!sent) {
-                    ++gsrlMicroROSDiagnostics.feedbackFailures;
-                }
-                gsrlMicroROSDiagnostics.feedbackLastTicks = elapsed;
-                if (elapsed > gsrlMicroROSDiagnostics.feedbackMaxTicks) {
-                    gsrlMicroROSDiagnostics.feedbackMaxTicks = elapsed;
-                }
-            }
-            const TickType_t slowStart = xTaskGetTickCount();
-            const TickType_t now       = xTaskGetTickCount();
-            if (static_cast<TickType_t>(now - lastShoot) >= pdMS_TO_TICKS(20U)) {
-                lastShoot = now;
-                stamp(shootMessage.header);
-                if (ready) {
-                    (void)ros.publishBatch(statusMessage, jointMessage,
-                                           bigYawJointMessage, shootMessage);
-                } else {
-                    (void)ros.publish(shootMessage);
-                }
-            }
-            if (static_cast<TickType_t>(now - lastReferee) >= pdMS_TO_TICKS(100U)) {
-                lastReferee = now;
-                (void)ros.publishBatch(robotStatusMessage, gameStatusMessage);
-            }
-            const TickType_t slowElapsed          = xTaskGetTickCount() - slowStart;
-            gsrlMicroROSDiagnostics.slowLastTicks = slowElapsed;
-            if (slowElapsed > gsrlMicroROSDiagnostics.slowMaxTicks) {
-                gsrlMicroROSDiagnostics.slowMaxTicks = slowElapsed;
-            }
-            const auto &usbStats                = usbStream.statistics();
-            gsrlMicroROSDiagnostics.usbWrites   = usbStats.writes;
-            gsrlMicroROSDiagnostics.usbBytes    = usbStats.bytes;
-            gsrlMicroROSDiagnostics.usbWaitMs   = usbStats.waitMs;
-            gsrlMicroROSDiagnostics.usbFailures = usbStats.failures;
+        const bool imuPending     = imuPublishPending.exchange(false);
+        const bool encoderPending = encoderPublishPending.exchange(false);
+        auto &ros                 = gsrlMicroROS();
+        if (!ros.isConnected() || !ros.isTimeSynchronized()) {
+            return;
         }
+
+        const TickType_t slowStart = xTaskGetTickCount();
+        if (encoderPending && gimbal.isInitComplete()) {
+            publishJointState();
+        }
+        if (imuPending && gimbal.isInitComplete()) {
+            publishImuFeedback(ros);
+        }
+        const TickType_t now = xTaskGetTickCount();
+        if (static_cast<TickType_t>(now - lastReferee) >= pdMS_TO_TICKS(100U)) {
+            lastReferee = now;
+            taskENTER_CRITICAL();
+            robotStatusMessage.remain_hp                     = g_referee.currentHP;
+            robotStatusMessage.shooter_17mm_id1_cooling_rate = g_referee.availableHeat;
+            gameStatusMessage.game_progress                  = g_referee.gameProgress;
+            gameStatusMessage.stage_remain_time              = g_referee.stageRemainTime;
+            taskEXIT_CRITICAL();
+            (void)ros.publishBatch(robotStatusMessage, gameStatusMessage);
+        }
+        const TickType_t slowElapsed          = xTaskGetTickCount() - slowStart;
+        gsrlMicroROSDiagnostics.slowLastTicks = slowElapsed;
+        if (slowElapsed > gsrlMicroROSDiagnostics.slowMaxTicks) {
+            gsrlMicroROSDiagnostics.slowMaxTicks = slowElapsed;
+        }
+        const auto &usbStats                = usbStream.statistics();
+        gsrlMicroROSDiagnostics.usbWrites   = usbStats.writes;
+        gsrlMicroROSDiagnostics.usbBytes    = usbStats.bytes;
+        gsrlMicroROSDiagnostics.usbWaitMs   = usbStats.waitMs;
+        gsrlMicroROSDiagnostics.usbFailures = usbStats.failures;
     }
 } // namespace
 
 extern "C" void gsrlMicroROSIMUUpdated(void)
 {
+    imuPublishPending = true;
     gsrlMicroROS().requestPublish();
+}
+
+extern "C" void gsrlMicroROSEncoderUpdated(void)
+{
+    // CAN接收中断上下文：只置位并唤醒worker，发布在worker任务内完成
+    encoderPublishPending = true;
+    gsrlMicroROS().requestPublishFromISR();
 }
 
 extern "C" void gimbal_ros_task(void *argument)
@@ -224,7 +298,7 @@ extern "C" void gimbal_ros_task(void *argument)
     (void)argument;
     auto &ros = gsrlMicroROS();
 
-    while (!ros.changeOutput(usbStream, "contact_node")) {
+    while (!ros.changeOutput(usbStream, "sentry_gimbal")) {
         vTaskDelay(pdMS_TO_TICKS(1000U));
     }
 
@@ -242,8 +316,11 @@ extern "C" void gimbal_ros_task(void *argument)
 #define REGISTER_PUB(topic, storage, package, type) \
     REGISTER_PUB_QOS(topic, storage, package, type, MicroROS::QOS_DEFAULT)
 
-    REGISTER_SUB("/autoaim/target1", targetMessage, gary_msgs, AutoAIM,
+    REGISTER_SUB(GIMBAL_AUTO_AIM_COMMAND_TOPIC, targetMessage, gary_msgs, AutoAIM,
                  targetReceived, MicroROS::QOS_BEST_EFFORT);
+    REGISTER_SUB("/auto_aim/feedforward_config", gainsMessage,
+                 gary_msgs, GimbalFeedforwardConfig,
+                 gainsReceived, MicroROS::QOS_DEFAULT);
     REGISTER_SUB("/cmd_vel", velocityMessage, geometry_msgs, Twist,
                  velocityReceived, MicroROS::QOS_DEFAULT);
     REGISTER_SUB("/use_hilly_pose", hillyMessage, std_msgs, Bool,
@@ -251,15 +328,13 @@ extern "C" void gimbal_ros_task(void *argument)
     REGISTER_SUB("/strategy_mode", strategyMessage, std_msgs, Int8,
                  strategyReceived, MicroROS::QOS_DEFAULT);
 
-    REGISTER_PUB_QOS("/autoaim/status", statusMessage, gary_msgs, AutoAIM,
-                     MicroROS::QOS_SENSOR_DATA_KEEP_LAST_1);
+    REGISTER_PUB("/auto_aim/feedforward_status", gainsStatus,
+                 gary_msgs, GimbalFeedforwardStatus);
     REGISTER_PUB_QOS("/quaternion", quaternionMessage,
                      geometry_msgs, QuaternionStamped, MicroROS::QOS_SENSOR_DATA_KEEP_LAST_1);
-    REGISTER_PUB_QOS("/joint_states", jointMessage, sensor_msgs, JointState,
-                     MicroROS::QOS_SENSOR_DATA_KEEP_LAST_1);
-    REGISTER_PUB_QOS("/big_yaw_joint_states", bigYawJointMessage,
-                     sensor_msgs, JointState, MicroROS::QOS_SENSOR_DATA_KEEP_LAST_1);
     REGISTER_PUB("/shoot_data", shootMessage, gary_msgs, ShootData);
+    REGISTER_PUB_QOS("/gimbal", jointMessage, sensor_msgs, JointState,
+                     MicroROS::QOS_SENSOR_DATA_KEEP_LAST_1);
     REGISTER_PUB("/referee/robot_status", robotStatusMessage,
                  gary_msgs, RobotStatus);
     REGISTER_PUB("/referee/robot_hp", robotHpMessage, gary_msgs, RobotHP);
@@ -280,15 +355,20 @@ extern "C" void gimbal_ros_task(void *argument)
 #undef REGISTER_PUB_QOS
 
     if (!initJointMessage(jointMessage, "") ||
-        !initJointMessage(bigYawJointMessage, "big_yaw_joint") ||
         !rosidl_runtime_c__String__assign(
-            &quaternionMessage.header.frame_id, "small_yaw_quaternion")) {
+            &quaternionMessage.header.frame_id, "gimbal_imu") ||
+        !rosidl_runtime_c__String__assign(
+            &shootMessage.header.frame_id, "gimbal_shooter")) {
         vTaskDelete(nullptr);
         return;
     }
+    shootMessage.bullet_type = 1U;
+    shootMessage.shooter_id  = 1U;
+    shootMessage.bullet_freq = 0U;
 
-    lastShoot   = xTaskGetTickCount();
-    lastReferee = lastShoot;
+    lastShoot      = xTaskGetTickCount();
+    lastReferee    = lastShoot;
+    lastGainStatus = lastShoot;
     while (!ros.setPublishCallback(publishFeedback)) {
         vTaskDelay(pdMS_TO_TICKS(1000U));
     }

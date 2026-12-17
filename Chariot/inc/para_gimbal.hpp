@@ -19,6 +19,17 @@
 
 /* Defines -------------------------------------------------------------------*/
 /******************************************************************************
+ *                        视觉自瞄话题配置
+ ******************************************************************************/
+// 视觉自瞄指令订阅话题：
+// "/auto_aim/command"  轮腿同款新协议
+// "/autoaim/target1"   旧哨兵协议
+// 可在编译选项中覆盖 -DGIMBAL_AUTO_AIM_COMMAND_TOPIC=\"/autoaim/target1\"
+#ifndef GIMBAL_AUTO_AIM_COMMAND_TOPIC
+#define GIMBAL_AUTO_AIM_COMMAND_TOPIC "/auto_aim/command"
+#endif
+
+/******************************************************************************
  *                            CAN ID
  ******************************************************************************/
 #define GIMBAL_TO_CHASSIS_CAN_ID 0x150 // 云台->底盘
@@ -156,14 +167,17 @@
  ******************************************************************************/
 // 摩擦轮目标角速度
 #define FRICTION_TARGET_ANGULAR_VELOCITY 610.0f  
-// 拨弹轮目标角速度
-#define RAMMER_TARGET_ANGULAR_VELOCITY 2.0f * M_PI / 8.0f * 20.0f // 10发每秒
-
-#define RAMMER_SINGLE_SHOT_HOLD_TIME 0.1f // 摁下开火保持时间，超过则进入连发状态
-
-#define RAMMER_STUCK_TIMEOUT                 1.0f
-#define RAMMER_REVERT_TIME                   20.0f
-#define RAMMER_STUCK_REVERT_ANGULAR_VELOCITY 1.0f * MATH_PI
-
-#define RAMMER_SINGLE_SHOT_REVOLUTIONS (0.125f * 36.0f)                                                                                                         // 一圈八个小葡萄，motor类里面未对currentangle做减速比处理但是对currentangularvelocity做了，所以这里要乘减速比
-#define SINGLE_SHOT_TARGET(cur)        ((floor((cur) / RAMMER_SINGLE_SHOT_REVOLUTIONS) + 1.0f) * RAMMER_SINGLE_SHOT_REVOLUTIONS)
+// 单发/连续单发模式参数（移植自轮腿，正向 = 上弹方向）
+// 一圈八个齿，motor类里面未对currentangle做减速比处理但是对currentangularvelocity做了，所以每发转角要乘减速比
+#define RAMMER_SINGLE_SHOT_REVOLUTIONS (0.125f * 36.0f)
+#define RAMMER_CONTINUOUS_SHOT_INTERVAL        0.1f             // 连续单发每发间隔(s)，从目标前移开始计时
+#define RAMMER_SINGLE_SHOT_MIN_INTERVAL        0.05f            // 单发模式两发最小间隔(s)
+#define RAMMER_CALIBRATION_SPEED               (2.0f * MATH_PI) // 校准反向速度(rad/s，输出轴)
+#define RAMMER_CALIBRATION_STALL_TIMEOUT       0.5f             // 校准堵转检测时间(s)
+#define RAMMER_SINGLE_ARRIVAL_THRESHOLD        0.25f            // 单发到位判定位置误差(电机圈)
+#define RAMMER_SINGLE_POSITION_ERROR_THRESHOLD 0.25f            // 单发卡弹检测位置误差阈值(电机圈)
+#define RAMMER_STUCK_TIMEOUT                   0.5f             // 怀疑→确认卡弹的持续时长(s)
+#define RAMMER_REVERT_TIME                     0.7f             // 确认卡弹后的退弹时长(s)
+#define RAMMER_STUCK_REVERT_ANGULAR_VELOCITY   0.56f            // 退弹速度(rad/s，输出轴)，0.7s≈0.39rad≈半齿
+#define RAMMER_STUCK_REGRID_RATIO              0.5f             // 退弹后剩余行程不足该比例×一齿时补一齿
+#define RAMMER_STUCK_COOLDOWN_TIME             0.4f             // 每次卡弹尝试后的零电流冷却时长(s)

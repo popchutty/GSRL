@@ -89,18 +89,6 @@ SimplePID::PIDParam frictionPIDParam = {
     FRICTION_OUT_LIMIT, // outputLimit
     FRICTION_IOUT_LIMIT // intergralLimit
 };
-CascadePID::PIDParam rammerOuterParam = {
-    RAMMER_OUTER_KP,
-    RAMMER_OUTER_KI,
-    RAMMER_OUTER_KD,
-    RAMMER_OUTER_OUT_LIMIT,
-    RAMMER_OUTER_IOUT_LIMIT};
-CascadePID::PIDParam rammerInnerParam = {
-    RAMMER_INNER_KP,
-    RAMMER_INNER_KI,
-    RAMMER_INNER_KD,
-    RAMMER_INNER_OUT_LIMIT,
-    RAMMER_INNER_IOUT_LIMIT};
 // Yaw
 CascadePID bigYawPID(bigYawOuterAnglePIDParam, bigYawInnerSpeedPIDParam, nullptr, nullptr);
 CascadePID smallYawPID(smallYawOuterAnglePIDParam, smallYawInnerSpeedPIDParam, nullptr, nullptr);
@@ -113,16 +101,14 @@ SimplePID chassisFollowPID(SimplePID::PID_POSITION, chassisFollowPIDParam, nullp
 // Friction
 SimplePID leftFrictionPID(SimplePID::PID_POSITION, frictionPIDParam);
 SimplePID rightFrictionPID(SimplePID::PID_POSITION, frictionPIDParam);
-// Rammer
-SimplePID rammerPID(SimplePID::PID_POSITION, rammerInnerParam);
-
 /* Motor ---------------------------------------------*/
 MotorLKMG bigYawMotor(LK_BIG_YAW_MOTOR_ID, &bigYawPID, 30666, BIG_YAW_GEARBOX_RATIO);
 MotorGM6020 smallYawMotor(SMALL_YAW_MOTOR_ID, &smallYawPID, 4735 + 2731);
 MotorDM4310 pitchMotor(PITCH_MOTOR_CONTROL_ID, PITCH_MOTOR_CONTROL_ID + 0x10, 3.141593, 40.0f, 15.0f, &pitchPID);
 MotorM3508 frictionLeftMotor(FRICTION_LEFT_MOTOR_CONTROL_ID, &leftFrictionPID);
 MotorM3508 frictionRightMotor(FRICTION_RIGHT_MOTOR_CONTROL_ID, &rightFrictionPID);
-MotorM3508 rammerMotor(RAMMER_MOTOR_CONTROL_ID, &rammerPID, 0, 36.0f);
+// 拨弹轮控制器由 Gimbal 内部的速度环/角度环切换，初始化时绑定。
+MotorM3508 rammerMotor(RAMMER_MOTOR_CONTROL_ID, nullptr, 0, 36.0f);
 /******************************************************************************
  *                            IMU相关
  ******************************************************************************/

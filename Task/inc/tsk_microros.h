@@ -11,6 +11,8 @@ extern "C" {
 void microROS_main(void *argument);
 /** Notify feedback publication after IMU attitude solving (task context only). */
 void gsrlMicroROSIMUUpdated(void);
+/** 云台编码器更新后通知 micro-ROS 发布关节反馈（中断上下文可调用）。 */
+void gsrlMicroROSEncoderUpdated(void);
 /** Gimbal diagnostics for debugger inspection. Durations are RTOS ticks;
  * counters wrap modulo 2^32 and are cumulative, not per-second rates.
  */

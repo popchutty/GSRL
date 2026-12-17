@@ -11,10 +11,6 @@ bool validAxis(float value)
 
 bool GimbalCommandState::accept(const GimbalCommandData &command, uint32_t tick)
 {
-    if (!std::isfinite(command.targetPitch) ||
-        !std::isfinite(command.targetYaw)) {
-        return false;
-    }
     for (unsigned int i = 0U; i < 3U; ++i) {
         if (!validAxis(command.linear[i]) ||
             !validAxis(command.angular[i])) {
@@ -54,8 +50,6 @@ void GimbalCommandState::refresh(uint32_t tick)
     m_active = latest;
     if (!m_fresh) {
         m_active.hillyMode = false;
-        m_active.found = false;
-        m_active.shoot = false;
         m_active.strategyMode = 0U;
         for (unsigned int i = 0U; i < 3U; ++i) {
             m_active.linear[i] = 0.0f;
