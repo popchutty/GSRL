@@ -73,21 +73,21 @@ public:
         RADAR_INFO            = 0x020E, // 雷达自主决策信息 1Hz
         // 交互数据类
         ROBOT_INTERACTION      = 0x0301, // 机器人交互数据 ≤30Hz
-        CUSTOM_CONTROLLER      = 0x0302, // 自定义控制器 ≤30Hz (图传链路)
+        //CUSTOM_CONTROLLER      = 0x0302, // 自定义控制器 ≤30Hz (图传链路)
         MAP_COMMAND            = 0x0303, // 小地图下发 触发
-        REMOTE_CONTROL         = 0x0306, // 键鼠遥操作 ≤30Hz
+        //REMOTE_CONTROL         = 0x0306, // 键鼠遥操作 ≤30Hz
         MAP_ROBOT_DATA         = 0x0305, // 小地图接收雷达数据 ≤5Hz
         MAP_DATA               = 0x0307, // 小地图路径 ≤1Hz
         CUSTOM_INFO            = 0x0308, // 自定义消息 ≤3Hz
-        CUSTOM_ROBOT_DATA      = 0x0309, // 自定义控制器接收 ≤10Hz (图传链路)
-        CUSTOM_CLIENT_TO_ROBOT = 0x0310, // 自定义客户端→机器人 ≤50Hz (图传链路)
-        CUSTOM_ROBOT_TO_CLIENT = 0x0311, // 自定义客户端←机器人 ≤75Hz (图传链路)
+        //CUSTOM_ROBOT_DATA      = 0x0309, // 自定义控制器接收 ≤10Hz (图传链路)
+        CUSTOM_CLIENT_TO_ROBOT = 0x0310, // 自定义客户端←机器人 ≤50Hz (图传链路)
+        CUSTOM_ROBOT_TO_CLIENT = 0x0311, // 自定义客户端→机器人 ≤75Hz (图传链路)
     };
 
     /* ======================== 机器人ID枚举 ======================== */
     enum class RobotID : uint8_t {
-        RED_HERO        = 1,
-        RED_ENGINEER    = 2,
+        RED_HEAVYWEIGHT = 1,
+        //RED_ENGINEER    = 2,
         RED_STANDARD_3  = 3,
         RED_STANDARD_4  = 4,
         RED_STANDARD_5  = 5,
@@ -95,10 +95,11 @@ public:
         RED_SENTRY      = 7,
         RED_DART        = 8,
         RED_RADAR       = 9,
-        RED_OUTPOST     = 10,
-        RED_BASE        = 11,
-        BLUE_HERO       = 101,
-        BLUE_ENGINEER   = 102,
+        RED_BASE        = 10,
+        RED_OUTPOST     = 11,
+
+        BLUE_HEAVYWEIGHT= 101,
+        //BLUE_ENGINEER   = 102,
         BLUE_STANDARD_3 = 103,
         BLUE_STANDARD_4 = 104,
         BLUE_STANDARD_5 = 105,
@@ -106,28 +107,29 @@ public:
         BLUE_SENTRY     = 107,
         BLUE_DART       = 108,
         BLUE_RADAR      = 109,
-        BLUE_OUTPOST    = 110,
-        BLUE_BASE       = 111,
+        BLUE_BASE       = 110,
+        BLUE_OUTPOST    = 111,
     };
 
     /* ======================== 操作手端ID枚举 ======================== */
     enum class ClientID : uint16_t {
-        RED_HERO_CLIENT        = 0x0101,
-        RED_ENGINEER_CLIENT    = 0x0102,
+        RED_HEAVYWEIGHT_CLIENT = 0x0101,
+        //RED_ENGINEER_CLIENT    = 0x0102,
         RED_STANDARD_3_CLIENT  = 0x0103,
         RED_STANDARD_4_CLIENT  = 0x0104,
         RED_STANDARD_5_CLIENT  = 0x0105,
         RED_AERIAL_CLIENT      = 0x0106,
-        BLUE_HERO_CLIENT       = 0x0165,
-        BLUE_ENGINEER_CLIENT   = 0x0166,
+
+        BLUE_HEAVYWEIGHT_CLIENT= 0x0165,
+        //BLUE_ENGINEER_CLIENT   = 0x0166,
         BLUE_STANDARD_3_CLIENT = 0x0167,
         BLUE_STANDARD_4_CLIENT = 0x0168,
         BLUE_STANDARD_5_CLIENT = 0x0169,
         BLUE_AERIAL_CLIENT     = 0x016A,
-        REFEREE_SERVER         = 0x8080, // 用于哨兵和雷达自主决策指令
+        REFEREE_SERVER         = 0x8080, // 裁判系统服务器_用于哨兵和雷达自主决策指令
     };
 
-    /* ======================== 比赛阶段枚举 ======================== */
+    /* ?======================== 比赛阶段枚举 ======================== */
     enum class GameProgress : uint8_t {
         NOT_STARTED  = 0,
         PREPARING    = 1,
@@ -146,8 +148,67 @@ public:
         HEADER_CRC8 = 4,
         DATA_CRC16  = 5,
     };
+    /* ======================== 关于0x0101enum枚举说明?是否需要 ======================== */
+//ACT——激活状态：0为未激活；1 为己激活；2 为正在激活
+//能量机关012
 
-    /* ======================== 协议数据结构体 ======================== */
+//ACT_buff——增益点激活：0为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活；4 为其他情况（仅 RMUL 适用）
+//堡垒、基地、前哨站01234/己方制高点01/RB双方高地控制区、中央控制区0123
+
+//ACT_buff_center——中央高地增益点激活：0为未激活；1 为己方激活；2 为对方激活；仅在己方控制此增益点对应阵地时发送，否则发送 3
+
+//CTRL——阵地控制：0为己方完全控制；1 为己方临时控制；2 为己方未控制
+//前哨、RB基地、RB高地
+
+//CTRL_high——中央控制区：0为中立；1 为己方控制；2 为对方控制（仅 RMUL 适用）
+
+//DART——飞镖击中目标：0为开局默认；1 为 R 前哨站；2 为基地固定目标；3 为基地随机固定目标；4 为基地随机移动目标；5 为基地末端移动目标；6 为 B 前哨站
+// enum class ACT : uint8_t {
+//     ACT_unactivated = 0,
+//     ACT_activated = 1,
+//     ACT_activating = 2,
+//     ACT_both = 3,
+//     ACT_else = 4
+// };
+
+// enum class ACT_buff : uint8_t {
+//     ACT_buff_unactivated = 0,
+//     ACT_buff_self = 1,
+//     ACT_buff_opposite = 2,
+//     ACT_buff_both = 3,
+//     ACT_buff_else = 4
+// };
+
+// enum class ACT_buff_center : uint8_t {
+//     ACT_buff_center_unactivated = 0,
+//     ACT_buff_center_self = 1,
+//     ACT_buff_center_opposite = 2,
+//     ACT_buff_center_else = 3
+// };
+
+// enum class CTRL : uint8_t {
+//     CTRL_full = 0,
+//     CTRL_temp = 1,
+//     CTRL_lost = 2
+// };
+
+// enum class CTRL_high : uint8_t {
+//     CTRL_high_neutral = 0,
+//     CTRL_high_self = 1,
+//     CTRL_high_opposite = 2
+// };
+
+// enum class DART : uint8_t {
+//     DART_default = 0,
+//     DART_R_outpost = 1,
+//     DART_base_fixed = 2,
+//     DART_base_rand_fixed = 3,
+//     DART_base_rand_move = 4,
+//     DART_base_end_move = 5,
+//     DART_B_outpost = 6
+// };
+
+/* ======================== 协议数据结构体 ======================== */
 #pragma pack(push, 1)
 
     struct FrameHeader {
@@ -170,35 +231,54 @@ public:
         uint8_t winner; // 0:平局 1:红方 2:蓝方
     };
 
-    // 0x0003 己方机器人血量 (16字节)
+    // 0x0003 己方机器人血量 (24字节)
     struct GameRobotHPData {
-        uint16_t ally1HP; // 己方1号英雄
-        uint16_t ally2HP; // 己方2号工程
+        uint16_t ally1HP; // 己方1号重装
+        uint16_t reserved; // 保留
         uint16_t ally3HP; // 己方3号步兵
         uint16_t ally4HP; // 己方4号步兵
-        uint16_t reserved;
+        int16_t damage_difference; // 伤害差值
         uint16_t ally7HP;       // 己方7号哨兵
-        uint16_t allyOutpostHP; // 己方前哨站
-        uint16_t allyBaseHP;    // 己方基地
+        uint16_t r_outpostHP; // r前哨站
+        uint16_t ally_BaseHP;    // 己方基地
+        uint16_t b_outpostHP; // b前哨站
+        uint16_t opp_BaseHP;    // 对方基地
+        uint16_t self_ctrl;//己方累计控制度
+        uint16_t opp_ctrl;//对方累计控制度
     };
 
-    // 0x0101 场地事件 (4字节)
-    // bit 0:   己方补给区占领状态
-    // bit 1:   保留
-    // bit 2:   己方补给区占领状态(仅RMUL)
-    // bit 3-4: 己方小能量机关激活状态 (0:未激活 1:已激活 2:正在激活)
-    // bit 5-6: 己方大能量机关激活状态 (0:未激活 1:已激活 2:正在激活)
-    // bit 7-8: 己方中央高地占领状态 (1:被己方占领 2:被对方占领)
-    // bit 9-10: 己方梯形高地占领状态 (1:已占领)
-    // bit 11-19: 对方飞镖最后击中己方前哨站或基地的时间(0-420s)
-    // bit 20-22: 对方飞镖最后击中目标 (0:默认 1:前哨站 2:基地固定 3:基地随机固定 4:基地随机移动 5:基地末端移动)
-    // bit 23-24: 中心增益点占领状态 (0:未占领 1:己方 2:对方 3:双方)(仅RMUL)
-    // bit 25-26: 己方堡垒增益点占领状态 (0:未占领 1:己方 2:对方 3:双方)
-    // bit 27-28: 己方前哨站增益点占领状态 (0:未占领 1:己方 2:对方)
-    // bit 29:   己方基地增益点占领状态 (1:已占领)
-    // bit 30-31: 保留
+    // 0x0101 场地事件 (8字节)
+// bit 0：己方补给区激活状态（RMUC、RMUL 共用）：0 为未激活；1为己方激活 
+// bit 1-2：己方小能量机关激活状态：0 为未激活；1 为已激活；2 为正在激活 
+// bit 3-4：己方大能量机关激活状态：0 为未激活；1 为已激活；2 为正在激活 
+// bit 5-7：R 堡垒增益点激活状态：0 为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活。仅在己方控制此增益点对应阵地时发送，否则发送 4 
+// bit 8-10：B 堡垒增益点激活状态：0 为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活。仅在己方控制此增益点对应阵地时发送，否则发送 4 
+// bit 11-13：R 基地增益点激活状态：0 为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活。仅在己方控制此增益点对应阵地时发送，否则发送 4 
+// bit 14-16：B 基地增益点激活状态：0 为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活。仅在己方控制此增益点对应阵地时发送，否则发送 4 
+// bit 17：己方制高点增益点激活状态，0 为未激活；1 为己方激活 
+// bit 18-19：R 中央高地增益点激活状态：0 为未激活；1 为己方激活；2 为对方激活。仅在己方控制此增益点对应阵地时发送，否则发送 3
+// bit 20-21：B 中央高地增益点激活状态：0 为未激活；1 为己方激活；2 为对方激活。仅在己方控制此增益点对应阵地时发送，否则发送 3 
+// bit 22-24：R 前哨增益点激活状态：0 为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活。仅在己方控制此增益点对应阵地时发送，否则发送 4 
+// bit 25-27：B 前哨增益点激活状态：0 为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活。仅在己方控制此增益点对应阵地时发送，否则发送 4 
+// bit 28-29：R 前哨阵地控制状态：0 为己方完全控制；1 为己方临时控制；2 为己方未控制 R 前哨阵地 
+// bit 30-31：B 前哨阵地控制状态：0 为己方完全控制；1 为己方临时控制；2 为己方未控制 B 前哨阵地 
+
+// bit 0-1：R 基地阵地控制状态：0 为己方完全控制；1 为己方临时控制；2 为己方未控制 R 基地阵地 
+// bit 2-3：B 基地阵地控制状态：0 为己方完全控制；1 为己方临时控制；2 为己方未控制 B 基地阵地 
+// bit 4-12：对方飞镖最后一次击中己方前哨站或己方基地的时间，单位：秒，范围为 0-420，开局默认为 0 
+// bit 13-15：对方飞镖最后一次击中己方前哨站或己方基地的具体目标：0 为开局默认；1 为 R 前哨站；2 为基地固定目标；3 为基地随机固定目标；4 为基地随机移动目标；5 为基地末端移动目标；6 为 B 前哨站
+// bit 16-17：R 高地控制区（兼增益点）激活状态：0 为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活（仅 RMUL 适用） 
+// bit 18-19：R 高地控制区（兼增益点）控制状态：0 为中立；1 为己方控制；2 为对方控制（仅 RMUL 适用） 
+// bit 20-21：B 高地控制区（兼增益点）激活状态：0 为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活（仅 RMUL 适用） 
+// bit 22-23：B 高地控制区（兼增益点）控制状态：0 为中立；1 为己方控制；2 为对方控制（仅 RMUL 适用） 
+// bit 24-25：中央控制区（兼增益点）激活状态：0 为未激活；1 为己方激活；2 为对方激活；3 为双方同时激活（仅 RMUL 适用） 
+// bit 26-27：中央控制区（兼增益点）控制状态：0 为中立；1 为己方控制；2 为对方控制（仅 RMUL 适用）
+
+
+
     struct FieldEventsData {
-        uint32_t eventData;
+        uint32_t event_data; 
+        uint32_t event_data_2; 
     };
 
     // 0x0104 裁判警告 (3字节)
@@ -214,7 +294,7 @@ public:
         uint16_t dartInfo;         // 飞镖信息位域
     };
 
-    // 0x0201 机器人性能体系 (13字节)
+    // 0x0201 机器人性能体系 (17字节)
     struct RobotStatusData {
         uint8_t robotID;
         uint8_t robotLevel;
@@ -223,6 +303,7 @@ public:
         uint16_t shooterBarrelCoolingValue; // 枪口每秒冷却值
         uint16_t shooterBarrelHeatLimit;    // 枪口热量上限
         uint16_t chassisPowerLimit;         // 底盘功率上限
+        float bullet_speed_limit;
         uint8_t gimbalOutput : 1;           // gimbal口24V输出
         uint8_t chassisOutput : 1;          // chassis口24V输出
         uint8_t shooterOutput : 1;          // shooter口24V输出
@@ -245,20 +326,22 @@ public:
         float angle; // 测速模块朝向，单位度，正北为0
     };
 
-    // 0x0204 机器人增益和基础能量 (8字节)
+    // 0x0204 机器人增益和基础能量 (7字节)
     struct BuffData {
         uint8_t recoveryBuff;      // 回血增益百分比
         uint16_t coolingBuff;      // 枪口冷却增益直接值
         uint8_t defenceBuff;       // 防御增益百分比
         uint8_t vulnerabilityBuff; // 负防御增益百分比
         uint16_t attackBuff;       // 攻击增益百分比
-        uint8_t remainingEnergy;   // 剩余能量反馈位域
     };
 
-    // 0x0206 伤害状态 (1字节)
+    // 0x0206 伤害状态 (7字节)
     struct RobotHurtData {
         uint8_t armorID : 4;           // 装甲板/测速模块ID
-        uint8_t hpDeductionReason : 4; // 0:弹丸攻击 1:离线 5:碰撞
+        uint8_t hpDeductionReason : 4; // 0:弹丸攻击 1:装甲离线  2：超级电容离线 5:碰撞
+        uint16_t hit_sequence;
+        int16_t hit_position_x;
+        int16_t hit_position_y;
     };
 
     // 0x0207 实时射击数据 (7字节)
@@ -277,10 +360,10 @@ public:
         uint16_t projectileAllowanceFortress; // 堡垒增益点额外17mm发弹量
     };
 
-    // 0x0209 RFID模块状态 (5字节)
+    // 0x0209 RFID模块状态 (6字节)
     struct RFIDStatusData {
         uint32_t rfidStatus; // 各增益点RFID卡检测位域
-        uint8_t rfidStatus2; // 扩展RFID位域
+        uint16_t rfidStatus2; // 扩展RFID位域
     };
 
     // 0x020A 飞镖闸门操作手端指令 (6字节)
@@ -293,10 +376,10 @@ public:
 
     // 0x020B 己方地面机器人位置 (40字节)
     struct GroundRobotPositionData {
-        float heroX;
-        float heroY;
-        float engineerX;
-        float engineerY;
+        float heavyengineer_x;
+        float heavyengineer_y;
+        float reserved1;
+        float reserved2;
         float standard3X;
         float standard3Y;
         float standard4X;
@@ -314,11 +397,16 @@ public:
     struct SentryInfoData {
         uint32_t sentryInfo;  // 哨兵决策信息位域
         uint16_t sentryInfo2; // 扩展信息位域
+        uint64_t sentryInfo3;
     };
 
-    // 0x020E 雷达自主决策信息同步 (1字节)
+    // 0x020E 雷达自主决策信息同步 (8字节)
     struct RadarInfoData {
         uint8_t radarInfo; // 雷达决策信息位域
+        uint8_t radar_info_2; 
+        uint16_t fortify_center_x; 
+        uint16_t fortify_center_y; 
+        uint16_t fortify_radius; 
     };
 
     // 0x0301 机器人交互数据帧头 (6字节头 + 最大112字节内容)
@@ -346,42 +434,42 @@ public:
     // 0x0305 小地图接收雷达数据 (48字节)
     struct MapRobotData {
         // 对方机器人坐标，单位：cm；x/y均为0时视为未发送此机器人坐标
-        uint16_t opponentHeroPositionX;
-        uint16_t opponentHeroPositionY;
-        uint16_t opponentEngineerPositionX;
-        uint16_t opponentEngineerPositionY;
+        uint16_t opponent_heavyengineer_position_x;
+        uint16_t opponent_heavyengineer_position_y;
+        uint16_t reserved1;
+        uint16_t reserved2;
         uint16_t opponentInfantry3PositionX;
         uint16_t opponentInfantry3PositionY;
         uint16_t opponentInfantry4PositionX;
         uint16_t opponentInfantry4PositionY;
-        uint16_t opponentAerialPositionX;
-        uint16_t opponentAerialPositionY;
+        uint16_t reserved3;
+        uint16_t reserved4;
         uint16_t opponentSentryPositionX;
         uint16_t opponentSentryPositionY;
         // 己方机器人坐标，单位：cm；x/y均为0时视为未发送此机器人坐标
-        uint16_t allyHeroPositionX;
-        uint16_t allyHeroPositionY;
-        uint16_t allyEngineerPositionX;
-        uint16_t allyEngineerPositionY;
+        uint16_t ally_heavy_position_x;
+        uint16_t ally_heavy_position_y;
+        uint16_t reserved5;
+        uint16_t reserved6;
         uint16_t allyInfantry3PositionX;
         uint16_t allyInfantry3PositionY;
         uint16_t allyInfantry4PositionX;
         uint16_t allyInfantry4PositionY;
-        uint16_t allyAerialPositionX;
-        uint16_t allyAerialPositionY;
+        uint16_t reserved7;
+        uint16_t reserved8;
         uint16_t allySentryPositionX;
         uint16_t allySentryPositionY;
     };
 
     // 0x0306 键鼠遥操作数据 (8字节)
-    struct CustomClientData {
-        uint16_t keyValue;
-        uint16_t xPosition : 12;
-        uint16_t mouseLeft : 4;
-        uint16_t yPosition : 12;
-        uint16_t mouseRight : 4;
-        uint16_t reserved;
-    };
+    // struct CustomClientData {
+    //     uint16_t keyValue;
+    //     uint16_t xPosition : 12;
+    //     uint16_t mouseLeft : 4;
+    //     uint16_t yPosition : 12;
+    //     uint16_t mouseRight : 4;
+    //     uint16_t reserved;
+    // };
 
     // 0x0308 自定义消息 (34字节)
     struct CustomInfoData {
@@ -392,13 +480,13 @@ public:
 
     // UI绘图相关结构体 (用于0x0301子内容)
 
-    // 图层删除操作
+    // 图层删除操作-子内容0x0100
     struct InteractionLayerDelete {
         uint8_t deleteType; // 0:空操作 1:删除图层 2:删除所有
         uint8_t layer;      // 图层号 0~9
     };
 
-    // 图形数据 (15字节)
+    // 图形数据 (15字节)-0x0101(0x0102,0x0103,0x0104与0x0101数据段相同)
     struct InteractionFigure {
         uint8_t figureName[3];
         uint32_t operateType : 3; // 0:空 1:增加 2:修改 3:删除
@@ -420,10 +508,13 @@ public:
         uint32_t sentryCmd;
     };
 
-    // 雷达自主决策指令 (子内容ID 0x0121, 8字节)
+    // 雷达自主决策指令 (子内容ID 0x0121, 13字节)
     struct RadarCmdData {
         uint8_t radarCmd;
         uint8_t passwordCmd[7]; // 密钥更新或验证指令
+        uint8_t armor_fortify_cmd; 
+        uint16_t fortify_center_x; 
+        uint16_t fortify_center_y; 
     };
 
     // 字符图形数据 (子内容ID 0x0110, 15+30字节)
@@ -432,7 +523,7 @@ public:
         uint8_t data[30];
     };
 
-    // 0x0307 小地图路径数据 (103字节)
+    // 0x0307 小地图路径数据 (105字节)
     struct MapPathData {
         uint8_t intention;       // 1:攻击 2:防守 3:移动
         uint16_t startPositionX; // 起点x坐标 (dm)
@@ -442,6 +533,7 @@ public:
         uint16_t senderID;
     };
 
+    // 0x0311 自定义终端发送给机器人的自定义指令，频率上限为75Hz 
 #pragma pack(pop)
 
     /* ======================== UI子内容ID枚举 ======================== */
@@ -528,7 +620,7 @@ private:
     RobotInteractionData m_robotInteraction;
     MapCommandData m_mapCommand;
     MapRobotData m_mapRobotData;
-    CustomClientData m_customClientData;
+    //CustomClientData m_customClientData;
     CustomInfoData m_customInfo;
     CustomControllerData m_customControllerData;
 
